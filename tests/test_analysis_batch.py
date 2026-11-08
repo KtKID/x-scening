@@ -198,19 +198,19 @@ class AnalysisBatchTests(unittest.TestCase):
         self.assertTrue(any(json.loads(line).get('result')=='incomplete' for line in self.log.read_text().splitlines()))
 
     def test_t11_generation_change_discards_pending_batch(self):
-        candidates=[]
-        for index,generation in enumerate([0,0,1,1,1]):
-            at=AT+timedelta(seconds=index)
-            with Image.new('RGB',(200,100),'black') as image:
-                saved=self.store.save(Frame(image,at,Display(1,0,0,200,100),'Editor','editor'),'test',temporary=False)
-            candidates.append(Candidate(saved,'test',generation))
+        start = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        sequence = iter(enumerate([0, 0, 1, 1, 1]))
         class Source(PreparedSource):
             def next_candidate(self,timeout=None):
-                return candidates.pop(0)
+                index, generation = next(sequence)
+                with Image.new('RGB', (200, 100), 'black') as image:
+                    frame = Frame(image, start + timedelta(seconds=index), Display(1, 0, 0, 200, 100), 'Editor', 'editor')
+                    return self.publish(frame, generation=generation)
         with patch.object(activity,'SensingCollector',Source),patch.object(activity.permissions,'screen_capture_allowed',return_value=True),patch.object(activity,'KMHInterpreter',return_value=self.model):
             self.assertEqual(activity.run_activity(config=self.config,interval=.001,count=5),0)
         self.assertEqual(len(self.model.calls),1)
-        self.assertEqual(self.rows()[0]['start'],(AT+timedelta(seconds=2)).isoformat())
+        self.assertEqual(self.rows(start.date().isoformat())[0]['start'],
+                         (start + timedelta(seconds=2)).isoformat())
 
     def test_t12_batch_config_is_strict_and_geometry_is_bounded(self):
         self.assertEqual(self.config.analysis.batchSize,3)

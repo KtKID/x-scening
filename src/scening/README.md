@@ -273,15 +273,15 @@ PYTHONPATH=src .venv/bin/python -B -m scening.task_timeline organize --day 2026-
 
 ### [observe_activity.py](observe_activity.py)
 
-**功能与过程**：运行入口与活动调度。主线程取得运行锁，消费已保存候选，默认凑三张后比较；需要理解时先保存拼图，再调用 KMH、追加活动、补存采样依据和刷新索引，最后检查总结窗口。
+**功能与过程**：运行入口与活动调度。候选通知推动日期交接，日队列从正式目录选图，默认凑三张并逐帧通过文件 OCR 后交付活动批次。需要理解时先保存拼图，再调用 KMH、追加活动、补存采样依据和刷新索引，最后检查总结窗口。
 
 **设计取舍**：沿用[三帧方案](../../docs/spec/screen-observer-p0/tasks/task-three-frame-analysis.md)：模型与记录串行提交，后台采集持续进行；模型较慢时队列会积压，过载由采集侧记录。
 
 | 关键函数或声明 | 输入、结果与关键边界 |
 | --- | --- |
 | [`run_activity`](observe_activity.py#L247) | 接收配置、轮数和仅截图模式，返回退出码；持有同 home 运行锁，处理分析开关、停止信号和队列中断。 |
-| [`ActivityPipeline.process`](observe_activity.py#L103) | 接收已保存图及采集时间、应用、屏幕，返回 pending/analyzed/extended；跨日重新凑批，满批每帧一致时只延长 end。 |
-| [`ActivityPipeline.reset`](observe_activity.py#L82) | 接收中断原因，清空成功基准与待凑批并登记中断；未满批数量由 discard_pending 记录，原图保留。 |
+| [`ActivityPipeline.process_batch`](observe_activity.py#L133) | 接收日队列交付的已通过隐私检查批次，按比较结果追加分析或延长末条 end，并保存采样依据。 |
+| [`ActivityPipeline.reset`](observe_activity.py#L89) | 接收中断原因，清空活动合并基准并登记中断；日队列记录未满批数量，原图保留。 |
 | [`ActivityPipeline.refresh_screenshot_index`](observe_activity.py#L161) | 接收日期，在报告提交后重建索引；错误写日志或 stderr，已保存报告继续有效。 |
 | [`ActivityPipeline.save_time_evidence`](observe_activity.py#L175) | 接收成功批次，重新读取活动身份并提交样本；失败时增加连续性代次，原活动保留。 |
 | [`ActivityPipeline.summarize`](observe_activity.py#L192) | 接收起止时间和触发来源，读取文字活动、构造临时快照、调用总结并按日保存；空窗口只记日志。 |

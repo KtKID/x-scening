@@ -19,6 +19,7 @@ from scening.frame_store import Candidate, FrameStore
 from scening.observer_config import load_config
 from scening.screen_stream import StreamFrame
 from scening.selection import Action, image_difference, segment_actions
+from scening_fixtures import PreparedSource
 
 
 AT = datetime(2026, 10, 27, 10, tzinfo=timezone.utc)
@@ -365,22 +366,14 @@ class SceningTests(unittest.TestCase):
         self.assertEqual(first.saved.path.read_bytes(), old)
 
     def test_t16_activity_entry_consumes_candidates_without_legacy_capture(self):
-        store = FrameStore(self.config.screenshotDir, 70)
-        self.addCleanup(store.close)
-        with Image.new('RGB', (100, 50), 'blue') as image:
-            saved = store.save(Frame(image, AT, self.backend.screens[0], 'Editor', 'test.editor'), 'candidate', temporary=False)
-        candidate = Candidate(saved, 'test')
-        class Source:
-            def __init__(self, *args, **kwargs):
-                pass
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                pass
-            def drain_status(self):
-                return []
+        at = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        screen = self.backend.screens[0]
+        sequence = iter(range(3))
+        class Source(PreparedSource):
             def next_candidate(self, timeout=None):
-                return candidate
+                captured_at = at + timedelta(seconds=next(sequence))
+                with Image.new('RGB', (100, 50), 'blue') as image:
+                    return self.publish(Frame(image, captured_at, screen, 'Editor', 'test.editor'))
         class Model:
             def analyze(self, path, frames=None):
                 return '可见事实：编辑器画面。'
@@ -389,10 +382,11 @@ class SceningTests(unittest.TestCase):
              patch.object(activity.permissions, 'screen_capture_allowed', return_value=True):
             self.assertEqual(activity.run_activity(self.home, interval=.001, count=3,config=self.config), 0)
         import json
-        rows = json.loads((self.home / 'records/2026-10-27.json').read_text())
+        rows = json.loads((self.home / 'records' / f'{at.date()}.json').read_text())
         self.assertEqual(rows[0]['screenshot'], rows[0]['mini'])
         self.assertEqual(rows[0]['app'], 'Editor')
-        self.assertEqual(rows[0]['start'], AT.isoformat(timespec='seconds'))
+        self.assertEqual(rows[0]['start'], at.isoformat(timespec='seconds'))
+        self.assertEqual(len({frame['screenshot'] for frame in rows[0]['frames']}), 3)
 
     def test_t17_sleep_resume_generation_survives_candidate_backlog(self):
         collector = self.collector()
@@ -463,23 +457,15 @@ class SceningTests(unittest.TestCase):
         self.assertTrue(any(event['result'] == 'stale_candidate' for event in collector.drain_status()))
 
     def test_t22_generation_change_forces_existing_activity_to_reanalyze(self):
-        from dataclasses import replace
-        store = FrameStore(self.config.screenshotDir, 70)
-        self.addCleanup(store.close)
-        with Image.new('RGB', (100, 50), 'blue') as image:
-            saved = store.save(Frame(image, AT, self.backend.screens[0], 'Editor', 'editor'), 'sample', temporary=False)
-        queue = iter([Candidate(replace(saved, at=AT + timedelta(seconds=index)), 'test', 0 if index<3 else 1) for index in range(6)])
-        class Source:
-            def __init__(self, *args, **kwargs):
-                pass
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                pass
-            def drain_status(self):
-                return []
+        at = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        screen = self.backend.screens[0]
+        sequence = iter(range(6))
+        class Source(PreparedSource):
             def next_candidate(self, timeout=None):
-                return next(queue)
+                index = next(sequence)
+                with Image.new('RGB', (100, 50), 'blue') as image:
+                    frame = Frame(image, at + timedelta(seconds=index), screen, 'Editor', 'editor')
+                    return self.publish(frame, generation=index // 3)
         class Model:
             calls = 0
             def analyze(self, path, frames=None):

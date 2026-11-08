@@ -211,6 +211,96 @@ class QueueTests(unittest.TestCase):
         self.assertEqual([len(f) for f in model.calls],[3,1,3])
         self.assertTrue(all(i['analyzed'] for i in self.index()['images']))
 
+    def test_midnight_late_candidates_use_file_ocr_and_skip_reported_frames(self):
+        self.assert_midnight_candidates('sensitive')
+
+    def test_midnight_ocr_failure_preserves_old_batch_and_next_day_progresses(self):
+        self.assert_midnight_candidates('ocr-error')
+
+    def test_midnight_incomplete_old_batch_stays_pending(self):
+        self.assert_midnight_candidates('partial')
+
+    def assert_midnight_candidates(self, verdict):
+        """文件逐张晚到，上一天已有一帧正式记录。只替换系统时钟、取屏、OCR 文本和模型。"""
+        from scening import observe_activity as activity
+        from scening.activity_memory import ActivityMemory
+        from scening.capture_metadata import metadata_path
+
+        public = load_config(Path('observer.yaml'))
+        config = public.with_overrides(
+            home=self.config.home, screenshotDir=self.config.screenshotDir,
+            analysis={**public.analysis.model_dump(), 'maxRetries': 0},
+        )
+        midnight = self.at
+        previous = midnight - timedelta(seconds=10)
+        old_day, today = previous.date().isoformat(), midnight.date().isoformat()
+        old_count = 2 if verdict == 'partial' else 4
+        paths = []
+        model = Model()
+        memory = ActivityMemory(config.home, screenshot_dir=config.screenshotDir)
+
+        class Clock:
+            at = previous
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.at if tz is None else cls.at.astimezone(tz)
+
+        class Source(PreparedSource):
+            def next_candidate(self, timeout=None):
+                number = len(paths)
+                Clock.at = midnight + timedelta(seconds=number)
+                at = previous + timedelta(seconds=number) if number < old_count else Clock.at
+                with Image.new('RGB', (80, 50), 'white') as image:
+                    frame = Frame(image, at, Display(1, 0, 0, 80, 50), 'Editor', 'test.editor')
+                    candidate = self.publish(frame)
+                paths.append(candidate.saved.path)
+                if number == 0:
+                    reference = memory.image_reference(candidate.saved.path)
+                    memory.append({
+                        'start': at.isoformat(), 'end': at.isoformat(), 'analysis': '已有记录',
+                        'screenshot': reference, 'mini': reference,
+                        'frames': [{'capturedAt': at.isoformat(), 'screenshot': reference}],
+                    })
+                return candidate
+
+        def ocr(path):
+            if path == paths[1]:
+                if verdict == 'ocr-error':
+                    raise OSError('合成 OCR 故障')
+                return ['sk-proj-synthetic']
+            return ['ordinary document']
+
+        # 使用真实 RuntimeControl 状态与提交锁，在测试中省去本地连接。
+        with patch.object(activity, 'datetime', Clock), patch.object(activity, 'SensingCollector', Source), \
+             patch.object(activity.permissions, 'screen_capture_allowed', return_value=True), \
+             patch.object(activity, 'KMHInterpreter', return_value=model), \
+             patch.object(activity.RuntimeControl, '__enter__', lambda control: control), \
+             patch.object(activity.RuntimeControl, '__exit__', lambda control, *_: control.finish()), \
+             patch('scening.sensitive_guard.ocr_lines', side_effect=ocr) as recognized:
+            result = activity.run_activity(config=config, interval=.001, count=old_count + 3)
+
+        reports = {day: json.loads((config.home / 'records' / f'{day}.json').read_text())
+                   for day in (old_day, today)}
+        old_frames = [frame['screenshot'] for row in reports[old_day] for frame in row['frames']]
+        today_paths = paths[old_count:]
+        self.assertEqual([frame['screenshot'] for row in reports[today] for frame in row['frames']],
+                         [str(path) for path in today_paths])
+        if verdict in ('ocr-error', 'partial'):
+            self.assertEqual(result, int(verdict == 'ocr-error'))
+            self.assertEqual(old_frames, [str(paths[0])])
+            self.assertEqual([len(batch) for batch in model.calls], [3])
+            self.assertTrue(all(path.exists() and metadata_path(path).exists() for path in paths[1:old_count]))
+            expected_ocr = [paths[1], *today_paths] if verdict == 'ocr-error' else today_paths
+            self.assertEqual([call.args[0] for call in recognized.call_args_list], expected_ocr)
+        else:
+            self.assertEqual(result, 0)
+            self.assertEqual(old_frames, [str(paths[0]), str(paths[2]), str(paths[3])])
+            self.assertEqual([len(batch) for batch in model.calls], [2, 3])
+            self.assertFalse(paths[1].exists())
+            self.assertFalse(metadata_path(paths[1]).exists())
+            self.assertEqual([call.args[0] for call in recognized.call_args_list], paths[1:])
+
     def test_quota_error_surfaces_retry_and_pause_while_capture_continues(self):
         """真实主循环将子进程的额度拒绝转为稳定状态，保留失败批原图。"""
         from scening import observe_activity as activity

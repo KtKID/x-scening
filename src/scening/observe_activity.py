@@ -15,7 +15,6 @@ import sys
 import tempfile
 import threading
 import time
-from uuid import uuid4
 from PIL import Image, ImageChops, ImageStat
 from scening import permissions
 from scening import runtime_logging
@@ -29,8 +28,7 @@ from scening.activity_evidence import EvidenceStore
 from scening.task_store import read_activities,digest
 from scening.runtime_control import AnalysisIssue, RuntimeControl, AnalysisCancelled
 from scening.screenshot_index import rebuild_day
-from scening.screenshot_queue import ScreenshotQueue, pending_images, analysis_lock
-from scening.capture_metadata import save_capture
+from scening.screenshot_queue import ScreenshotQueue, pending_images
 
 class LogUnavailableError(OSError):
     """日志入口失效时结束运行，和可恢复的数据文件故障分别处理。"""
@@ -110,7 +108,7 @@ class ActivityPipeline:
                     return sum(mean)/(len(mean)*255)<self.config.differenceThreshold
 
     def process(self,prepared,at,app,bundle_id,*,screen=None,sample_sequence=None,continuity=None):
-        """接收一帧已保存候选，凑满配置数量后拼图并调用一次KMH。
+        """为独立批次验证接收已完成隐私检查的单帧，凑满后调用批提交。
 
         at、应用与screen均来自采集。返回pending、analyzed或extended。
         同日按顺序积累；跨日或时间倒退重建待凑批。满批每帧均与成功基准相同才延长end，
@@ -133,10 +131,11 @@ class ActivityPipeline:
         return self.process_batch(batch)
 
     def process_batch(self,batch,*,force=False,allow_partial=False,samples=None):
-        """分析已按时间排序的同日原图批，供实时队列与原候选入口共用。
+        """接收已完成隐私检查、按时间排序的同日原图批。
 
-        force用于开启时积压，allow_partial只为积压尾批；samples为采集端连续性依据。
-        调用者持同日处理锁，当前方法继续拥有取消代次、模型与正式Memory提交。
+        force用于开启时积压或隐私剔除后的重建；allow_partial允许积压尾批和剩余允许帧。
+        samples为采集端连续性依据。运行入口由ScreenshotQueue持同日处理锁，
+        当前方法负责取消代次、模型与正式Memory提交。
         外部补分析已追加时清除旧合并基准，保留原行；报告→采样→派生索引顺序保持。
         """
         if not batch or len(batch)>self.config.analysis.batchSize or (not allow_partial and len(batch)!=self.config.analysis.batchSize):
@@ -274,6 +273,7 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
 
     控制线程只切换意图、取消模型并通知停止；本线程独占批次、基准与正式JSON提交。
     关闭后旧代次结果结束，原图保留；新段先补当天积压，再消费实时新图并重新计总结周期。
+    采集发布推进日期后，前日队列先按原规则处理满批，再交接到新日队列。
     config_path 指向可修改的配置文件，运行中只在图片提交边界采用其中的截图目录。
     返回0为正常完成（含用户取消），失败记日志并返回1；全部退出路径清理控制socket。
     """
@@ -285,7 +285,6 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
     home.mkdir(parents=True,exist_ok=True)
     stop=threading.Event()
     source=engine=control=queue=None
-    capture_run_id=str(uuid4())
 
     def stop_production():
         """只通知生产结束，供信号和本地控制共用，短提交仍由主线程收口。"""
@@ -330,6 +329,7 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                 attempts=failures=0
                 last_generation=None
                 segment_epoch=None
+                published_day=initial_day
                 collector=SensingCollector(settings,app_provider=frontmost_application)
                 if config_path is not None:
                     collector.watch_screenshot_directory(config_path)
@@ -340,10 +340,8 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                         enabled,epoch,since,cancelled=control.snapshot()
                         image_settings=source.config if config_path is not None else settings
                         if segment_epoch!=epoch:
-                            if engine is not None:
-                                if queue is not None:
-                                    queue.finish(engine,'分析开关变化，未满批原图保留')
-                                engine.discard_pending('分析开关变化，原图保留')
+                            if queue is not None:
+                                queue.finish(engine,'分析开关变化，未满批原图保留')
                             engine=None
                             queue=None
                             if segment_epoch is not None:
@@ -367,6 +365,7 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                                 queue_day=datetime.now().astimezone().date().isoformat()
                                 queue=ScreenshotQueue(image_settings,queue_day,
                                     backlog=initial_pending if epoch==0 and queue_day==initial_day else None)
+                                published_day=queue.day
                                 log_event({'stage':'analysis_queue','result':'started','day':queue_day,
                                            'backlogCount':len(queue.backlog),'message':'按最早未分析截图先补积压'})
                         try:
@@ -382,6 +381,7 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                             engine.memory = ActivityMemory(home, screenshot_dir=image_settings.screenshotDir)
                             queue = ScreenshotQueue(image_settings, datetime.now().astimezone().date().isoformat(),
                                                     backlog=[])
+                            published_day=queue.day
                             control.set_analysis_issue(epoch, None)
                         for event in source.drain_status():
                             log_event(event)
@@ -402,49 +402,15 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                                 engine.reset('采集中断代次变化')
                             last_generation=generation
                             saved=candidate.saved
-                            at=saved.at.replace(microsecond=0)
                             prepared=candidate.prepared
-                            capture_settings=image_settings
-                            if (candidate.screenshot_dir is not None
-                                    and candidate.screenshot_dir != image_settings.screenshotDir):
-                                capture_settings = image_settings.with_overrides(screenshotDir=candidate.screenshot_dir)
-                            try:
-                                save_capture(capture_settings,candidate,capture_run_id)
-                            except (OSError,ValueError) as error:
-                                log_event({'stage':'capture_metadata','result':'failed','message':str(error)})
+                            if (queue is not None and candidate.screenshot_dir == queue.config.screenshotDir
+                                    and (epoch==0 or saved.at>=since)):
+                                published_day=saved.at.date().isoformat()
                             log_event({'stage':'candidate','result':'started','round':attempts+1,'capturedAt':saved.at.isoformat()})
-                            try:
-                                log_event({'stage':'image_prepare','result':'saved','mode':'scening_candidate','screenshot':str(prepared.original),'mini':str(prepared.mini),'originalSize':prepared.original_size,'miniSize':prepared.mini_size,'display':saved.display.index,'reason':candidate.reason})
-                                if engine is not None and not stop.is_set() and (epoch==0 or saved.at>=since):
-                                    # 兼容显式交付的历史候选；当前日期统一由持久原图队列选择。
-                                    if (at.date().isoformat() != queue.day
-                                            and at.date() != datetime.now().astimezone().date()
-                                            and capture_settings.screenshotDir == queue.config.screenshotDir):
-                                        with analysis_lock(capture_settings, at.date().isoformat(),
-                                                           cancel_event=cancelled, wait=True):
-                                            engine.process(prepared,at,saved.app,saved.bundle_id,screen=saved.display.index,sample_sequence=candidate.sample_sequence,continuity=candidate.generation)
-                            except AnalysisCancelled:
-                                if engine is not None:
-                                    engine.reset('用户取消分析，原图保留')
-                                log_event({'stage':'analysis','result':'cancelled','message':'用户取消当前分析，原图和拼图保留'})
-                            except LogUnavailableError:
-                                raise
-                            except Exception as error:
-                                failures+=1
-                                if engine is not None:
-                                    engine.reset('候选处理失败')
-                                    end=datetime.now(started.tzinfo).replace(microsecond=0)
-                                    engine.gaps.append({'start':at.isoformat(),'end':end.isoformat(),'reason':str(error)})
-                                log_event({'stage':'activity_pipeline','result':'failed','message':str(error)})
+                            log_event({'stage':'image_prepare','result':'saved','mode':'scening_candidate','screenshot':str(prepared.original),'mini':str(prepared.mini),'originalSize':prepared.original_size,'miniSize':prepared.mini_size,'display':saved.display.index,'reason':candidate.reason})
                             attempts+=1
                         try:
                             if engine is not None and not stop.is_set():
-                                current_day=datetime.now().astimezone().date().isoformat()
-                                if queue.day!=current_day and not queue.backlog:
-                                    queue.finish(engine,'跨日，前日未满批原图保留')
-                                    queue=ScreenshotQueue(image_settings,current_day,backlog=[])
-                                    engine.reset('跨日，实时新图重新满批')
-                                    control.set_analysis_issue(epoch, None)
                                 try:
                                     queue_result=queue.step(engine,cancel_event=cancelled)
                                     if queue_result not in ('busy','blocked','waiting_retry'):
@@ -456,6 +422,7 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                                     raise
                                 except (OSError,ValueError,RuntimeError) as error:
                                     failures+=1
+                                    queue_result='failed' if queue.failed else 'unavailable'
                                     if queue.failed:
                                         paused = queue.failed_attempts > queue.config.analysis.maxRetries
                                         reason = (error.reason if isinstance(error, KMHCallError)
@@ -465,6 +432,13 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                                     engine.reset('分析队列失败，保留待分析原图')
                                     log_event({'stage':'analysis_queue','result':'failed','message':str(error),
                                                'day':queue.day,'retry':queue.retry_hint()})
+                                # 采集按时间发布。看到新日候选后，前日最后一批也已进入正式目录。
+                                if (queue.day!=published_day
+                                        and queue_result in ('waiting','blocked','unavailable')):
+                                    queue.finish(engine,'跨日，前日未满批原图保留')
+                                    queue=ScreenshotQueue(image_settings,published_day,backlog=[])
+                                    engine.reset('跨日，实时新图重新满批')
+                                    control.set_analysis_issue(epoch, None)
                                 engine.check_active()
                                 engine.summary_tick(time.monotonic()-monotonic_start,started)
                         except AnalysisCancelled:
@@ -476,10 +450,8 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                             log_event({'stage':'summary','result':'failed','message':str(error)})
                         if candidate is not None and not stop.is_set() and not (count and attempts>=count):
                             control.changed.wait(max(0,interval-(time.monotonic()-loop_start)))
-                if engine is not None:
-                    if queue is not None:
-                        queue.finish(engine,'运行结束，未满批原图保留')
-                    engine.discard_pending('运行结束，未满批原图保留')
+                if queue is not None:
+                    queue.finish(engine,'运行结束，未满批原图保留')
                 if summary_on_exit and engine is not None and not stop.is_set():
                     end=datetime.now(started.tzinfo).replace(microsecond=0)
                     start=started+timedelta(seconds=engine.closed_window*settings.summaryIntervalSeconds)
@@ -497,12 +469,8 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                 control.finish()
                 return 1 if failures else 0
     finally:
-        try:
-            if engine is not None:
-                engine.discard_pending('运行退出，未满批原图保留')
-        finally:
-            for number,handler in previous.items():
-                signal.signal(number,handler)
+        for number,handler in previous.items():
+            signal.signal(number,handler)
 
 def main(argv=None):
     """解析手动运行参数，完整链路通过项目.venv中的Python启动。

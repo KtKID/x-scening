@@ -1,8 +1,11 @@
 """下游回归使用的候选源替身，保留测试原有的真实图片与文件写入路径。"""
+from uuid import uuid4
+
 from PIL import Image
 
 from scening import observe_activity as activity
 from scening.capture import Display, Frame
+from scening.capture_metadata import save_capture
 from scening.frame_store import Candidate, FrameStore
 
 
@@ -19,6 +22,8 @@ class PreparedSource:
 
     def __enter__(self):
         self.store = FrameStore(self.config.screenshotDir, self.config.scening.jpegQuality)
+        self.run_id = str(uuid4())
+        self.sample_sequence = 0
         return self
 
     def __exit__(self, *args):
@@ -31,11 +36,18 @@ class PreparedSource:
     def drain_status(self):
         return []
 
+    def publish(self, frame, *, generation=0):
+        """模拟采集端先发布原图与旁文件，再发出候选通知。"""
+        saved = self.store.save(frame, 'periodic', temporary=False)
+        self.sample_sequence += 1
+        candidate = Candidate(saved, 'regression_fixture', generation,
+                              self.sample_sequence, self.config.screenshotDir)
+        save_capture(self.config, candidate, self.run_id)
+        return candidate
+
     def next_candidate(self, timeout=None):
         at = activity.datetime.now().astimezone().replace(microsecond=0)
         app, bundle = self.app_provider() if self.app_provider else (None, None)
         with type(self).frame_provider(at, self.config) as image:
             display = Display(1, 0, 0, *image.size)
-            saved = self.store.save(Frame(image, at, display, app, bundle),
-                                    'periodic', temporary=False)
-        return Candidate(saved, 'regression_fixture')
+            return self.publish(Frame(image, at, display, app, bundle))
