@@ -173,13 +173,12 @@ PYTHONPATH=src .venv/bin/python -B -m scening.screenshot_backfill --day 2026-10-
 
 ### KMH 配置与模型设置
 
-`kmh_interpreter.py`通过KMH scening独立headless调用分析图片及总结。桌面使用应用资源内的运行快照与Node，`SCENING_KMH_NODE`/`SCENING_KMH_LAUNCHER`由主进程提供；命令行默认沿用`kmhLauncher`。scening默认provider为`minimax-cn`、模型为`MiniMax-M3`、思考等级为`high`，设置页可选择供应商、图片模型和思考等级。原生`read_image`提供图片输入，JSON通过`read`读取。
+`kmh_interpreter.py` 通过 KMH 单次调用分析图片和生成总结。桌面使用应用内的运行快照与 Node，命令行默认使用 `kmhLauncher`。内置 `scening` 和 `x-scening` 配置按实际启动器旁的 `manifest.json` 选择入口与工具 ID，旧快照用 `scening` / `scene-observer`，新快照用 `x-scening` / `x-scening`。默认模型为 `minimax-cn / MiniMax-M3 / high`，可在设置页选择。图片通过 `read_image` 读取，JSON 通过 `read` 读取。
 
 | 配置来源 | 本项目使用的内容 |
 | --- | --- |
-| [`observer.yaml`](../../observer.yaml) | `kmhLauncher`指定外部`scripts/kmh.mjs`，`kmhProfile`选择`scening`，维护模型超时、退出等待与分析/总结字数。 |
-| `<kmh-repo>/profiles/scening/cordis.patch.yml` | minimax-cn、MiniMax-M3、high、CN endpoint、Key引用及独立sessions-scening目录。 |
-| `<kmh-repo>/profiles/scening/package.json` | 专用单次运行、凭据、会话、read_image/submit_observation及总结read工具组合。 |
+| [`observer.yaml`](../../observer.yaml) | `kmhLauncher` 指定启动器，`kmhProfile` 默认 `x-scening`，维护模型超时、退出等待与分析和总结字数。 |
+| [KMH 运行快照](../../desktop/README.md#kmh-runtime-snapshot) | 单次运行、模型设置、凭据、会话、读图、结构化提交及总结读取工具。 |
 | `KMH_HOME = <observer-home>/kmh` | 保存会话、附件、日志与凭据；桌面使用独占的profiles/x-scening-bundled，插件链接指向应用资源。历史ZCode数据保留。 |
 | `<observer-home>/kmh/observer-model.patch.yml` | 设置页保存的供应商路由和agent-default-model选择；每次调用在本轮工具patch之前传入，后续调用读取最新值。 |
 
@@ -187,11 +186,15 @@ PYTHONPATH=src .venv/bin/python -B -m scening.screenshot_backfill --day 2026-10-
 
 打开客户端“设置 → 模型”，在“第三方模型提供商”中选择供应商，或使用“自定义模型API”。填写API密钥，选择支持图片的模型及思考等级，点击“保存”。上方卡片显示已保存的供应商，支持编辑、删除和当前模型切换；编辑时密钥留空沿用已保存的值。
 
+随包提供的 LM Studio 路由显示为“LM Studio”。启动本机服务后，选择支持图片的模型并保存供应商。默认地址为 `http://127.0.0.1:1234/v1`，服务无需认证时可留空密钥。已选中其他供应商时，在上方“分析配置”选择 LM Studio 并点击“应用到分析”。每日总结沿用保存的模型路由，自动重试由每日任务状态统一管理。
+
+Ollama 显示为“Ollama”，默认地址为 `http://127.0.0.1:11434/v1`。启动服务并在 Ollama 准备 `qwen3-vl:4b` 或 `qwen3-vl:8b` 后，在相同位置保存并应用。预设表示可配置的模型，实际可用性取决于本机 Ollama 的安装情况。
+
 应用负责将密钥保存为本机私有配置，文件权限为0600；界面读取结果仅返回保存状态。自定义API的协议、地址和模型也通过同一设置页维护。保存后的选择在后续分析、任务整理和总结调用中读取。实现及验证见[模型设置task](../../docs/spec/screen-observer-p0/tasks/task-model-settings.md)。
 
 #### 图片与提交顺序
 
-每次调用使用`node <kmh-repo>/scripts/kmh.mjs dsh --profile scening --patch <本轮配置> <任务文本>`，工作目录为本项目根，环境指定KMH_HOME。解释器在独占临时目录自动生成本轮配置，analysis提供mode、inputFile和全新resultFile，summary提供mode和inputFile；用户维护observer.yaml中的profile即可。
+每次调用使用`node <kmh-repo>/scripts/kmh.mjs dsh --profile x-scening --patch <本轮配置> <任务文本>`，工作目录为本项目根，环境指定KMH_HOME。解释器在独占临时目录自动生成本轮配置，analysis提供mode、inputFile和全新resultFile，summary提供mode和inputFile；用户维护observer.yaml中的profile即可。
 
 先完整保存原始JPEG并凑齐三帧，再发布拼图；模型使用read_image看图，submit_observation提交visible_activity、inferred_intent、stage_and_evidence、app_tags及task_types。分析以退出0和合法结果文件成功，stdout允许为空。完整结果进入活动observation，analysis同时生成“可见事实 / 推测 / 完成状态证据”三段供卡片显示。总结用read读取窗口JSON，以退出0及非空stdout成功。进程回收后清理临时配置和结果，正式图片、记录和KMH会话沿用原归属。
 
@@ -199,7 +202,7 @@ PYTHONPATH=src .venv/bin/python -B -m scening.screenshot_backfill --day 2026-10-
 
 任务类型候选由 `observer.yaml` 的 `taskTypes` 提供，桌面设置中的预设可以增删、保存；默认工作、学习、娱乐、游戏，名称唯一、非空、单行，至少一项。旧配置缺项时读取项目 YAML 默认列表；本次运行使用启动快照，图片分析提示携带完整候选 JSON，并要求模型选择有证据支持的名称填入 `submit_observation.task_types`，允许多选，证据不足时填写空数组。结果接收时核对候选成员，候选外名称按分析失败记录；完整列表保存在 `observation.task_types`，旧结果缺项补空列表。真实默认及自定义候选测试见[类型分析任务](../../docs/spec/screen-observer-p0/tasks/task-task-types-analysis.md)，卡片标签和总结扩展见[插件交接](../../docs/handoff/scene-observer-task-types.md)。
 
-结果协议以`<kmh-repo>/packages/scene-observer/src/schema.ts`的Zod为权威，通过`python scripts/sync_scening_contract.py`从其已构建导出生成Python模型，`--check`检查漂移；桌面contracts继续从Python派生。2026-10-28已用既有三帧拼图完成真实MiniMax分析，28.14秒，read_image与submit_observation均成功；结果、用量和回归见[接入task](../../docs/spec/screen-observer-p0/tasks/task-scening-profile.md)。凭据解析历史见[MiniMax切换task](../../docs/spec/screen-observer-p0/tasks/task-minimax-m3.md)。
+结果协议以 `vendor/kmh-scening/src/schema.ts` 的 Zod 定义为准。准备 [KMH 运行快照](../../desktop/README.md#kmh-runtime-snapshot)后，`python scripts/sync_scening_contract.py` 从快照中的已构建插件生成 Python 模型，`--check` 检查漂移。`--kmh-repo <kmh-repo>` 可指定已构建的 Kongming 工作区。桌面 contracts 继续从 Python 派生。2026-10-28 已用既有三帧拼图完成真实 MiniMax 分析，28.14 秒，read_image 与 submit_observation 均成功。结果、用量和回归见[接入 task](../../docs/spec/screen-observer-p0/tasks/task-scening-profile.md)，凭据解析历史见[MiniMax 切换 task](../../docs/spec/screen-observer-p0/tasks/task-minimax-m3.md)。
 
 ### 半小时总结的文字时间表
 

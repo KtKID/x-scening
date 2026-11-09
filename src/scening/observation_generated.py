@@ -1,4 +1,4 @@
-# 自动生成：外部 @kmh/scene-observer 的 ObservationResultSchema 为权威源。
+# 自动生成：外部 @kmh/x-scening 的 ObservationResultSchema 为权威源。
 # 更新/漂移检查：python scripts/sync_scening_contract.py [--check]。
 from typing import Annotated, Literal, List
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator

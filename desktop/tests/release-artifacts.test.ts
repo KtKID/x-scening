@@ -68,7 +68,7 @@ async function fixture(
     });
     await writeFile(
       path.join(resources, 'kmh-runtime/node'),
-      '#!/bin/sh\necho "@kmh/scene-observer"\n',
+      '#!/bin/sh\n[ "$2 $3 $4 $5" = "dsh --profile x-scening --dump-config" ] || exit 1\necho "@kmh/x-scening"\n',
       { mode: 0o755 },
     );
     await mkdir(path.join(app, 'Contents/MacOS'), { recursive: true });

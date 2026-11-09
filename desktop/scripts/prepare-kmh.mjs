@@ -24,7 +24,7 @@ import {
 const desktop = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const root = path.dirname(desktop);
 const output = path.join(desktop, '.cache/kmh-runtime');
-const snapshotDirectory = path.join(root, 'vendor/kmh-scening');
+const snapshotDirectory = path.join(root, 'vendor/kmh-runtime');
 const snapshotArchive = path.join(snapshotDirectory, 'runtime.tar.gz');
 const snapshotInfo = path.join(snapshotDirectory, 'snapshot.json');
 const repack = process.argv.includes('--repack');
@@ -88,6 +88,19 @@ if (!sourceRoot?.trim())
     '同步内置 Agent 运行时前，请通过 KMH_SOURCE_ROOT 指定上游源码目录。',
   );
 const source = path.resolve(sourceRoot);
+const sceningDirectory = path.join(root, 'vendor/kmh-scening');
+if (
+  !(await stat(path.join(sceningDirectory, 'lib/schema.js')).catch(() => null))
+)
+  throw new Error('请先运行 git submodule update --init vendor/kmh-scening。');
+const sceningPlugin = await realpath(sceningDirectory);
+const sceningName = '@kmh/x-scening';
+execFileSync('git', ['-C', sceningPlugin, 'diff', '--quiet', 'HEAD', '--']);
+const sceningCommit = execFileSync(
+  'git',
+  ['-C', sceningPlugin, 'rev-parse', 'HEAD'],
+  { encoding: 'utf8' },
+).trim();
 const nodeBinary = await realpath(
   process.env.KMH_NODE_BINARY ?? process.execPath,
 );
@@ -113,6 +126,7 @@ const exists = async (file) =>
   );
 
 async function resolvePackage(from, name) {
+  if (name === sceningName) return sceningPlugin;
   let directory = from;
   while (true) {
     const candidate = path.join(directory, 'node_modules', name);
@@ -218,11 +232,16 @@ async function copyPackage(directory) {
         required[name] ??= '*';
   }
   const optional = { ...meta.peerDependencies, ...meta.optionalDependencies };
+  // 子模块提供插件代码，依赖版本沿用已安装的 Kongming 工作区。
+  const dependencyRoot =
+    physical === sceningPlugin
+      ? path.join(source, 'packages/kmh-plugin/kmh-scening')
+      : physical;
   for (const name of new Set([
     ...Object.keys(required),
     ...Object.keys(optional),
   ])) {
-    const dependency = await resolvePackage(physical, name);
+    const dependency = await resolvePackage(dependencyRoot, name);
     if (!dependency) {
       if (
         Object.hasOwn(required, name) &&
@@ -245,24 +264,75 @@ for (const directory of [
   'third_party/dsh/apps',
 ])
   await indexWorkspace(path.join(source, directory));
-const catalog = execFileSync(
-  process.execPath,
-  [path.join(desktop, 'scripts/export-kmh-catalog.mjs'), source],
-  { encoding: 'utf8' },
+const profile = path.join(source, 'profiles/x-scening');
+const profileManifest = JSON.parse(
+  await readFile(path.join(profile, 'package.json'), 'utf8'),
 );
-await writeFile(path.join(output, 'catalog.json'), catalog);
-const profile = path.join(source, 'profiles/scening');
+// x-scening组合由bundle组织；快照内展平为单一patch（bundle层在前、profile层
+// 在后），并把bundles清空，快照运行时不解析bundle包。
+const layers = [];
+for (const bundleName of profileManifest.dsh?.profile?.bundles ?? []) {
+  const bundle = await resolvePackage(profile, bundleName);
+  if (!bundle) throw new Error(`x-scening bundle缺失：${bundleName}`);
+  const bundleManifest = JSON.parse(
+    await readFile(path.join(bundle, 'package.json'), 'utf8'),
+  );
+  if (!bundleManifest.dsh?.bundle)
+    throw new Error(`bundle未声明dsh.bundle：${bundleName}`);
+  layers.push(
+    await readFile(
+      path.join(bundle, bundleManifest.dsh.bundle.patch ?? 'cordis.patch.yml'),
+      'utf8',
+    ),
+  );
+}
+const profilePatch = await readFile(
+  path.join(profile, 'cordis.patch.yml'),
+  'utf8',
+);
+// 空层（仅注释或空列表[]）跳过：多份顶层序列文本拼接才是合法YAML。
+const hasEntries = (text) =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+    .join('\n') !== '[]';
+const patchLayers = [];
+for (const layer of layers) if (hasEntries(layer)) patchLayers.push(layer);
+if (hasEntries(profilePatch)) patchLayers.push(profilePatch);
+const patch = patchLayers.join('\n');
 await cp(profile, path.join(output, 'profile'), {
   recursive: true,
   filter: (file) => includeRuntimeSource(path.relative(profile, file)),
 });
+await writeFile(path.join(output, 'profile/cordis.patch.yml'), patch);
+await writeFile(
+  path.join(output, 'profile/package.json'),
+  JSON.stringify({
+    ...profileManifest,
+    dsh: {
+      ...profileManifest.dsh,
+      profile: { ...profileManifest.dsh?.profile, bundles: [] },
+    },
+  }),
+);
+const catalog = execFileSync(
+  process.execPath,
+  [
+    path.join(desktop, 'scripts/export-kmh-catalog.mjs'),
+    source,
+    path.join(output, 'profile'),
+  ],
+  { encoding: 'utf8' },
+);
+await writeFile(path.join(output, 'catalog.json'), catalog);
 const seeds = [
   path.join(source, 'third_party/dsh/apps/cli'),
-  path.join(source, 'packages/scene-observer'),
+  sceningPlugin,
   path.join(source, 'packages/runtime-log'),
 ];
-// scening的逐项插件由其安装目录解析，包含依赖声明之外由运行配置装配的包。
-const patch = await readFile(path.join(profile, 'cordis.patch.yml'), 'utf8');
+// x-scening的逐项插件由其安装目录解析，包含依赖声明之外由运行配置装配的包；
+// 展平后的patch包含全部bundle层，因此bundle内声明的插件同样进入闭包。
 for (const match of patch.matchAll(/name:\s*"([^"]+)"/g)) {
   const name = match[1].startsWith('@')
     ? match[1].split('/').slice(0, 2).join('/')
@@ -270,7 +340,7 @@ for (const match of patch.matchAll(/name:\s*"([^"]+)"/g)) {
   const dependency =
     (await resolvePackage(profile, name)) ??
     (await resolvePackage(path.join(source, 'third_party/dsh/apps/cli'), name));
-  if (!dependency) throw new Error(`scening插件缺失：${name}`);
+  if (!dependency) throw new Error(`x-scening插件缺失：${name}`);
   seeds.push(dependency);
 }
 for (const seed of seeds) {
@@ -291,7 +361,7 @@ await writeFile(
   path.join(output, 'manifest.json'),
   JSON.stringify(
     {
-      profile: '@kmh/profile-scening',
+      profile: profileManifest.name,
       node: execFileSync(nodeBinary, ['--version'], {
         encoding: 'utf8',
       }).trim(),
@@ -315,12 +385,13 @@ await writeFile(
   snapshotInfo,
   JSON.stringify(
     {
-      profile: '@kmh/profile-scening',
+      profile: profileManifest.name,
       platform: process.platform,
       arch: process.arch,
       kmhCommit: execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], {
         encoding: 'utf8',
       }).trim(),
+      kmhSceningCommit: sceningCommit,
       dshCommit: execFileSync(
         'git',
         ['-C', path.join(source, 'third_party/dsh'), 'rev-parse', 'HEAD'],

@@ -42,7 +42,7 @@ browser/
 /desktop/release-assets/
 
 # KMH快照的本地展开副本；分发使用同目录runtime.tar.gz与snapshot.json
-/vendor/kmh-scening/runtime/
+/vendor/kmh-runtime/runtime/
 
 # 临时验证数据
 /tmp/

@@ -146,7 +146,7 @@ desktop/scripts/run.sh run setup:electron
 node desktop/scripts/prepare-kmh.mjs
 ```
 
-最后一条命令校验 `vendor/kmh-scening/runtime.tar.gz`，解包到 `desktop/.cache/kmh-runtime/`。普通源码构建使用这份固定快照；更换上游 KMH 版本时才使用 `models:sync`，更新步骤见 [KMH 快照说明](vendor/kmh-scening/README.md)。
+最后一条命令校验 `vendor/kmh-runtime/runtime.tar.gz`，解包到 `desktop/.cache/kmh-runtime/`。普通源码构建和发布使用这份固定快照。更新插件时按 [KMH 快照维护](desktop/README.md#kmh-runtime-snapshot)初始化子模块并重建快照。
 
 ### 3. 配置模型
 
@@ -154,7 +154,7 @@ node desktop/scripts/prepare-kmh.mjs
 
 ```yaml
 kmhLauncher: desktop/.cache/kmh-runtime/kmh.mjs
-kmhProfile: scening
+kmhProfile: x-scening
 ```
 
 该路径相对于项目根目录的配置文件解析。源码 Python 入口从 `PATH` 查找系统 Node，再调用此启动器；这也是第1步要求 Node ≥24.9.0 的原因。

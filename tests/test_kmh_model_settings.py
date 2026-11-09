@@ -29,7 +29,7 @@ class ModelPatchTests(unittest.TestCase):
             self.assertEqual(json.loads(runner.run('next')),['next'])
 
     def test_bundled_node_and_launcher_override_external_locations(self):
-        """桌面资源环境提供内置Node与启动器，调用外形沿用dsh/scening。"""
+        """桌面资源环境提供内置Node与启动器，调用内置x-scening组合。"""
         root=Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory(dir=root/'tmp',prefix='bundled-kmh-') as folder:
             home=Path(folder);launcher=home/'kmh.py'
@@ -37,4 +37,9 @@ class ModelPatchTests(unittest.TestCase):
             config=load_config().with_overrides(kmhLauncher=home/'missing.mjs')
             with patch.dict('os.environ',{'SCENING_KMH_NODE':sys.executable,'SCENING_KMH_LAUNCHER':str(launcher)}):
                 runner=KMHInterpreter(home,config=config)
-                self.assertEqual(json.loads(runner.run('task')),['dsh','--profile','scening','task'])
+                self.assertEqual(json.loads(runner.run('task')),['dsh','--profile','x-scening','task'])
+                for configured, packaged in (('x-scening', 'scening'), ('scening', 'x-scening')):
+                    with self.subTest(configured=configured, packaged=packaged):
+                        (home/'manifest.json').write_text(json.dumps({'profile':f'@kmh/profile-{packaged}'}))
+                        runner=KMHInterpreter(home,config=config.with_overrides(kmhProfile=configured))
+                        self.assertEqual(json.loads(runner.run('task')),['dsh','--profile',packaged,'task'])

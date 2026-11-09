@@ -44,12 +44,12 @@ export async function verifyBundledRuntimes(resources: string): Promise<void> {
           path.join(kmhRoot, 'kmh.mjs'),
           'dsh',
           '--profile',
-          'scening',
+          'x-scening',
           '--dump-config',
         ],
         { cwd: home, env, timeout: 45000, maxBuffer: 2 * 1024 * 1024 },
       );
-      if (!dump.stdout.includes('@kmh/scene-observer'))
+      if (!dump.stdout.includes('@kmh/x-scening'))
         throw new Error('KMH scening插件展开失败。');
     } finally {
       await rm(home, { recursive: true, force: true });

@@ -35,10 +35,10 @@ try {
 }
 if (!linked) await symlink(target, modules, 'dir');
 const args = process.argv.slice(2);
-if (args.shift() !== 'dsh') throw new Error('内置KMH仅提供dsh scening入口。');
+if (args.shift() !== 'dsh') throw new Error('内置KMH仅提供dsh x-scening入口。');
 const position = args.indexOf('--profile');
-if (position < 0 || args[position + 1] !== 'scening')
-  throw new Error('内置KMH需要scening profile。');
+if (position < 0 || args[position + 1] !== 'x-scening')
+  throw new Error('内置KMH需要x-scening profile。');
 args[position + 1] = 'x-scening-bundled';
 const child = spawn(
   process.execPath,

@@ -1,0 +1,3 @@
+[submodule "vendor/kmh-scening"]
+	path = vendor/kmh-scening
+	url = https://github.com/KtKID/kmh-scening.git

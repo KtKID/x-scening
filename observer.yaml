@@ -95,7 +95,7 @@ dailyReview:
 kmhLauncher: ./desktop/.cache/kmh-runtime/kmh.mjs
 
 # 内置 Agent 使用的插件组合名称，允许英文字母、数字、下划线和连字符。scening 提供读图、提交结构化观察结果和总结工具。模型、思考等级与 API 密钥在客户端“设置 → 模型”中维护。
-kmhProfile: scening
+kmhProfile: x-scening
 
 # 采集、选屏、选图与JPEG保存策略；每个子参数紧邻中文说明。修改后重启生效。
 scening:

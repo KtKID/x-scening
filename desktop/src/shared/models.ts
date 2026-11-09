@@ -8,6 +8,8 @@ export const CatalogModelSchema = z.object({
 });
 export const CatalogProviderSchema = z.object({
   id: z.string().min(1),
+  label: z.string().optional(),
+  local: z.boolean().optional(),
   env: z.array(z.string()),
   baseURL: z.string(),
   models: z.array(CatalogModelSchema),
@@ -34,7 +36,7 @@ export const SaveProviderSchema = z.strictObject({
 export const SavedProviderSchema = z.object({
   provider: ProviderIdSchema,
   kind: z.enum(['catalog', 'custom']),
-  credential: z.enum(['saved', 'environment', 'missing']),
+  credential: z.enum(['saved', 'environment', 'local', 'missing']),
   baseURL: z.string(),
   api: z.string(),
   models: z.array(CatalogModelSchema),

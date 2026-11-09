@@ -16,9 +16,9 @@ from scening.kmh_interpreter import KMHInterpreter
 from scening.observer_config import load_config
 
 DAY = '2026-11-01'
-ENOENT_STDERR = ("scene-observer: Error: UNKNOWN: ENOENT: no such file or directory, "
+ENOENT_STDERR = ("x-scening: Error: UNKNOWN: ENOENT: no such file or directory, "
                  "open '/observer-home/kmh/task-timeline-x/tasks.json'")
-DENIED_STDERR = ("scene-observer: Error: UNKNOWN: 读取范围限于本轮 inputFile："
+DENIED_STDERR = ("x-scening: Error: UNKNOWN: 读取范围限于本轮 inputFile："
                  "/observer-home/kmh/task-timeline-x/organize-input.json")
 
 
@@ -49,7 +49,7 @@ class OrganizerFailureTests(unittest.TestCase):
                                                   excerpt='排查登录问题')])])
 
     def failing_model(self, stderr_text, exit_code=1):
-        """复现 dsh 失败形态：stdout 空、stderr 带 scene-observer 诊断、非零退出。"""
+        """复现 dsh 失败形态：stdout 空、stderr 带 x-scening 诊断、非零退出。"""
         worker = self.home / 'failing-kmh.py'
         worker.write_text('import sys\n'
                           f'sys.stderr.write({stderr_text!r} + "\\n")\n'

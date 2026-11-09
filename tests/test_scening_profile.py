@@ -35,7 +35,7 @@ class SceningProfileTests(unittest.TestCase):
         temporary=tempfile.TemporaryDirectory(prefix='scening-profile-',dir=root/'tmp')
         self.addCleanup(temporary.cleanup)
         self.home=Path(temporary.name)
-        self.config=load_config().with_overrides(home=self.home,screenshotDir=self.home/'pictures',kmhProfile='scening',taskTypes=['研究','写作'])
+        self.config=load_config().with_overrides(home=self.home,screenshotDir=self.home/'pictures',kmhProfile='x-scening',taskTypes=['研究','写作'])
         self.image=self.home/'input.jpg'
         with Image.new('RGB',(120,60),'blue') as image:
             image.save(self.image,'JPEG')

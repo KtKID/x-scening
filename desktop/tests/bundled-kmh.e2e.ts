@@ -79,7 +79,7 @@ export function apply(ctx,config){
   const invoke = (args: string[]) =>
     execute(
       path.join(runtime, 'node'),
-      [path.join(runtime, 'kmh.mjs'), 'dsh', '--profile', 'scening', ...args],
+      [path.join(runtime, 'kmh.mjs'), 'dsh', '--profile', 'x-scening', ...args],
       {
         cwd: directory,
         env: { ...process.env, KMH_HOME: home, DSH_TELEMETRY_DISABLED: '1' },
@@ -88,7 +88,7 @@ export function apply(ctx,config){
       },
     );
   const dump = await invoke(['--dump-config']);
-  assert.match(dump.stdout, /@kmh\/scene-observer/);
+  assert.match(dump.stdout, /@kmh\/x-scening/);
   assert.equal(dump.stdout.includes('/kongming-os/'), false);
   checks.push('迁移运行目录后配置展开成功，插件位置全部来自内置安装。');
   const inputFile = path.join(directory, 'input.txt');
@@ -97,7 +97,7 @@ export function apply(ctx,config){
   await writeFile(
     patch,
     JSON.stringify([
-      { id: 'scene-observer', config: { mode: 'summary', inputFile } },
+      { id: 'x-scening', config: { mode: 'summary', inputFile } },
       {
         id: 'agent-default-model',
         config: { provider: 'portable-fixture', model: 'fixture' },
@@ -135,7 +135,7 @@ export function apply(ctx,config){
     patch,
     JSON.stringify([
       {
-        id: 'scene-observer',
+        id: 'x-scening',
         config: { mode: 'analysis', inputFile: imageFile, resultFile },
       },
       {
@@ -254,7 +254,7 @@ export function apply(ctx,config){
     await writeFile(
       patch,
       JSON.stringify([
-        { id: 'scene-observer', config: { mode: 'summary', inputFile } },
+        { id: 'x-scening', config: { mode: 'summary', inputFile } },
       ]),
     );
     const persisted = await execute(
@@ -263,7 +263,7 @@ export function apply(ctx,config){
         path.join(runtime, 'kmh.mjs'),
         'dsh',
         '--profile',
-        'scening',
+        'x-scening',
         '--patch',
         path.join(modelHome, 'observer-model.patch.yml'),
         '--patch',
@@ -295,7 +295,7 @@ export function apply(ctx,config){
   }
   assert.ok(
     (
-      await realpath(path.join(runtime, 'node_modules/@kmh/scene-observer'))
+      await realpath(path.join(runtime, 'node_modules/@kmh/x-scening'))
     ).startsWith(runtime),
   );
   const evidence = path.join(root, 'reports/model-settings-20261105/evidence');

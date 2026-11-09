@@ -1,10 +1,10 @@
-// 只读取KMH公开函数及scening配置，输出可重建的界面目录。
+// 只读取KMH公开函数及x-scening配置，输出可重建的界面目录。
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseDocument } from 'yaml';
 
-const source = process.argv[2];
+const [source, profileDirectory] = process.argv.slice(2);
 const moduleOf = (file) =>
   import(
     pathToFileURL(
@@ -17,17 +17,20 @@ const [catalog, metadata, models, provider] = await Promise.all([
   moduleOf('models.ts'),
   moduleOf('provider.ts'),
 ]);
+
+// 使用随快照打包的组合，供应商目录和运行时共享同一份配置。
 const patch = parseDocument(
-  await readFile(
-    path.join(source, 'profiles/scening/cordis.patch.yml'),
-    'utf8',
-  ),
+  await readFile(path.join(profileDirectory, 'cordis.patch.yml'), 'utf8'),
   { customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (value) => value }] },
-).toJS();
-const entries = patch.flatMap((row) => row.insert ?? []);
+);
+if (patch.errors.length) throw patch.errors[0];
+const profileManifest = JSON.parse(
+  await readFile(path.join(profileDirectory, 'package.json'), 'utf8'),
+);
+const entries = patch.toJS().flatMap((row) => row.insert ?? []);
 console.log(
   JSON.stringify({
-    source: '@kmh/profile-scening + @deepseek-ai/dsh-llm-pi-ai',
+    source: `${profileManifest.name} + @deepseek-ai/dsh-llm-pi-ai`,
     defaultSelection: entries.find((row) => row.id === 'agent-default-model')
       .config,
     defaultProviders: entries.find((row) => row.id === 'llm-pi-ai').config

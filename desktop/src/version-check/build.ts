@@ -310,7 +310,7 @@ async function buildLocalClient(): Promise<void> {
               path.join(runtime, 'kmh.mjs'),
               'dsh',
               '--profile',
-              'scening',
+              'x-scening',
               '--dump-config',
             ],
             {

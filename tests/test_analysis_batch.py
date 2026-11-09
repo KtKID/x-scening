@@ -167,7 +167,7 @@ class AnalysisBatchTests(unittest.TestCase):
         self.assertEqual(len(list((self.home/'analysis').rglob('*.jpg'))),2)
 
     def test_t08_kmh_prompt_has_temporal_metadata_and_intent_focus(self):
-        engine=KMHInterpreter(self.home,config=self.config.with_overrides(kmhProfile='scene_observer'),command=[sys.executable,'-c','import sys,json;print(json.dumps(sys.argv[1]))'])
+        engine=KMHInterpreter(self.home,config=self.config.with_overrides(kmhProfile='custom'),command=[sys.executable,'-c','import sys,json;print(json.dumps(sys.argv[1]))'])
         frames=[{'capturedAt':AT.isoformat(),'app':'Editor','bundleId':'editor','screen':1,'gapSeconds':None}]
         prompt=json.loads(engine.analyze(self.home/'batch.jpg',frames=frames))
         self.assertIn('read_image',prompt)

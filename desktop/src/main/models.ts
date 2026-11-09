@@ -22,11 +22,13 @@ const ProfileSchema = z
     api: z.string().optional(),
     models: z
       .array(
-        z.object({
-          id: z.string(),
-          name: z.string().optional(),
-          input: z.array(z.string()).optional(),
-        }),
+        z
+          .object({
+            id: z.string(),
+            name: z.string().optional(),
+            input: z.array(z.string()).optional(),
+          })
+          .passthrough(),
       )
       .optional(),
   })
@@ -36,6 +38,68 @@ const RowsSchema = z.array(
 );
 const ProvidersSchema = z.record(z.string(), ProfileSchema);
 const CodeSchema = z.object({ code: z.string() });
+const HeadersSchema = z.record(z.string(), z.string());
+type ProviderProfile = z.infer<typeof ProfileSchema>;
+const LOCAL_PROVIDERS = [
+  {
+    id: 'lmstudio',
+    label: 'LM Studio',
+    bearer: 'Bearer lm-studio',
+    vision: new Set([
+      'qwen/qwen3-vl-4b',
+      'qwen3.8-27b-mlx',
+      'gemma-4-e2b-it-mlx',
+      'gemma-4-e4b-it',
+    ]),
+    additionalModels: [],
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama',
+    bearer: 'Bearer ollama',
+    vision: new Set(['qwen3-vl:4b', 'qwen3-vl:8b']),
+    additionalModels: ['qwen3-vl:4b', 'qwen3-vl:8b'],
+  },
+];
+type LocalPreset = (typeof LOCAL_PROVIDERS)[number] & {
+  profile: ProviderProfile;
+};
+type ProfileModel = NonNullable<ProviderProfile['models']>[number];
+
+function localModels(preset: LocalPreset, profile: ProviderProfile) {
+  const models = profile.models ?? [];
+  // 新增预设沿用同一快照的保守上下文和输出预算。
+  const template = preset.profile.models?.[0];
+  const additional: ProfileModel[] = preset.additionalModels
+    .filter((id) => !models.some((model) => model.id === id))
+    .map((id) => ({
+      id,
+      contextWindow: template?.contextWindow,
+      maxTokens: template?.maxTokens,
+    }));
+  return [...models, ...additional].map((model) => ({
+    ...model,
+    input:
+      model.input ??
+      (preset.vision.has(model.id) ? ['text', 'image'] : ['text']),
+  }));
+}
+
+function hasLocalAuth(profile: ProviderProfile, bearer: string): boolean {
+  const endpoint = URL.parse(profile.baseURL ?? '');
+  const headers = HeadersSchema.safeParse(profile.headers).data ?? {};
+  return (
+    !profile.apiKeyEnv &&
+    profile.api === 'openai-completions' &&
+    endpoint !== null &&
+    ['http:', 'https:'].includes(endpoint.protocol) &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) &&
+    Object.entries(headers).some(
+      ([name, value]) =>
+        name.toLowerCase() === 'authorization' && value === bearer,
+    )
+  );
+}
 
 async function textFile(file: string): Promise<string | undefined> {
   try {
@@ -83,6 +147,12 @@ export class ModelSettingsService {
     const patchFile = path.join(home, 'observer-model.patch.yml');
     const content = await textFile(patchFile);
     let providers = ProvidersSchema.parse(catalog.defaultProviders);
+    const localPresets = new Map<string, LocalPreset>();
+    for (const entry of LOCAL_PROVIDERS) {
+      const profile = providers[entry.id];
+      if (profile && hasLocalAuth(profile, entry.bearer))
+        localPresets.set(entry.id, { ...entry, profile });
+    }
     let selected: ModelSelection | null = catalog.defaultSelection;
     if (content !== undefined) {
       const document = parseDocument(content);
@@ -97,6 +167,28 @@ export class ModelSettingsService {
       );
       selected = selection.success ? selection.data : null;
     }
+    if (localPresets.size) {
+      // 通用目录来自 DSH，额外的本地路由来自同包 profile。
+      catalog.catalog = [
+        ...catalog.catalog.filter((entry) => !localPresets.has(entry.id)),
+        ...[...localPresets.values()].map((preset) => ({
+          id: preset.id,
+          label: preset.label,
+          local: true,
+          env: [],
+          baseURL: preset.profile.baseURL ?? '',
+          models: localModels(
+            preset,
+            providers[preset.id] ?? preset.profile,
+          ).map((model) => ({
+            id: model.id,
+            name: model.name ?? model.id,
+            image: model.input.includes('image'),
+            efforts: [],
+          })),
+        })),
+      ].sort((a, b) => a.id.localeCompare(b.id));
+    }
     const envFile = path.join(home, '.env');
     const envOriginal = await textFile(envFile);
     const envContent = envOriginal ?? '';
@@ -110,6 +202,7 @@ export class ModelSettingsService {
       }
     return {
       catalog,
+      localPresets,
       home,
       patchFile,
       providers,
@@ -134,13 +227,20 @@ export class ModelSettingsService {
           (entry) => entry.id === provider,
         );
         const reference = profile.apiKeyEnv;
+        const preset = context.localPresets.get(provider);
         const names = reference ? [reference] : (installed?.env ?? []);
         const credential = names.some((name) => env[name]?.trim())
           ? 'saved'
           : names.some((name) => process.env[name]?.trim())
             ? 'environment'
-            : 'missing';
-        if (!context.configured && credential === 'missing') return [];
+            : preset && hasLocalAuth(profile, preset.bearer)
+              ? 'local'
+              : 'missing';
+        if (
+          !context.configured &&
+          (credential === 'missing' || credential === 'local')
+        )
+          return [];
         return [
           {
             provider,
@@ -177,7 +277,7 @@ export class ModelSettingsService {
       )
     )
       throw new Error(
-        '图片分析模型还没配置。请在「设置 → 模型」选择支持图片的模型并保存 API 密钥。',
+        '图片分析模型还没配置。请在「设置 → 模型」选择支持图片的模型并保存供应商。',
       );
   }
 
@@ -234,7 +334,25 @@ export class ModelSettingsService {
         (!request.baseURL || !context.catalog.protocols.includes(request.api))
       )
         throw new Error('请填写API地址并选择KMH支持的协议。');
+      const preset = context.localPresets.get(request.provider);
       const previous = context.providers[request.provider] ?? {};
+      const profile = { ...preset?.profile, ...previous };
+      if (request.baseURL) profile.baseURL = request.baseURL;
+      else if (preset?.profile.baseURL)
+        profile.baseURL = preset.profile.baseURL;
+      else delete profile.baseURL;
+      if (preset) {
+        profile.models = localModels(preset, profile);
+        if (request.apiKey.trim() || previous.apiKeyEnv) {
+          // 实际密钥由适配器发送，保留其他请求头。
+          const headers = HeadersSchema.safeParse(profile.headers).data ?? {};
+          profile.headers = Object.fromEntries(
+            Object.entries(headers).filter(
+              ([name]) => name.toLowerCase() !== 'authorization',
+            ),
+          );
+        }
+      }
       const managedReference = `SCENING_KEY_${createHash('sha256').update(request.provider).digest('hex').slice(0, 16).toUpperCase()}`;
       const reference = request.apiKey.trim()
         ? managedReference
@@ -243,7 +361,11 @@ export class ModelSettingsService {
         context.env[reference] ||
         process.env[reference] ||
         installed?.env.some((name) => context.env[name] || process.env[name]);
-      if (!request.apiKey.trim() && !available)
+      if (
+        !request.apiKey.trim() &&
+        !available &&
+        !(preset && hasLocalAuth(profile, preset.bearer))
+      )
         throw new Error('请填写API密钥，或配置供应商所需的环境认证。');
       if (request.apiKey.trim()) {
         // 同名环境行统一替换；其他注释和用户凭据保持原文。
@@ -259,11 +381,8 @@ export class ModelSettingsService {
           `${lines.join('\n').trimEnd()}\n${reference}=${JSON.stringify(request.apiKey.trim())}\n`,
         );
       }
-      const profile = { ...previous };
       if (request.apiKey.trim() || previous.apiKeyEnv)
         profile.apiKeyEnv = reference;
-      if (request.baseURL) profile.baseURL = request.baseURL;
-      else delete profile.baseURL;
       if (request.kind === 'custom') {
         profile.api = request.api;
         profile.models = [

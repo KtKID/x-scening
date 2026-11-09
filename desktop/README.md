@@ -137,7 +137,7 @@ publish首次启动在`~/.scening/observer.yaml`保存用户配置，默认活�
 
 ## 检查和构建
 
-KMH来自项目内`vendor/kmh-scening/runtime.tar.gz`固定运行快照；构建校验SHA256后解包到`desktop/.cache/kmh-runtime`，再纳入应用资源。快照包含scening、生产依赖、供应商目录和独立Node，当前适用macOS Apple Silicon；源码来源版本与哈希见同目录`snapshot.json`，第三方许可证随依赖包保留。同步上游时设置`KMH_SOURCE_ROOT=<kmh-repo>`、`KMH_NODE_BINARY=<portable-node>`，运行`desktop/scripts/run.sh run models:sync`重建项目内快照。普通构建直接读取固定快照。
+普通构建和 GitHub Release 直接使用 [KMH 固定快照](#kmh-runtime-snapshot)。
 
 版本采用三段整数：普通Git提交将末段加1（如0.1.10→0.1.11）；Release准备提交将中段加1、末段归零（如0.1.11→0.2.0），同次提交升号一次。对照上一提交准备本次版本，已有正确递增时将版本与锁文件直接纳入该次提交；需要准备版本时使用`desktop/scripts/run.sh version patch --no-git-tag-version`，Release准备时使用`desktop/scripts/run.sh version minor --no-git-tag-version`。
 
@@ -155,6 +155,21 @@ desktop/scripts/run.sh run package
 运行中的客户端每60秒检查新构建，提示中点击“重启并更新”即可安全收尾并自动打开固定入口的新版本。等待时显示“正在重启…”，失败保留当前窗口并显示完整原因；见[一键更新task](../docs/spec/screen-observer-p0/tasks/task-local-client-restart.md)。
 
 依赖在 `node_modules/`，npm / Electron / electron-builder 缓存、临时文件、用户数据、会话、采集终端输出和崩溃日志在 `.cache/`。每次启动默认本地记录；测试预览由用户在本次浏览中手动选择。采集沿用项目.venv与原入口，所有新增测试使用独占目录。
+
+<a id="kmh-runtime-snapshot"></a>
+
+### KMH 快照维护
+
+`vendor/kmh-runtime/runtime.tar.gz` 包含插件、生产依赖、供应商目录和独立 Node，适用 macOS Apple Silicon。普通构建校验 [snapshot.json](../vendor/kmh-runtime/snapshot.json) 的 SHA-256 后解包至 `desktop/.cache/kmh-runtime`，再放入应用资源。快照的 `manifest.json` 记录依赖版本，第三方许可证随各包保留。
+
+重建需要插件仓库的读取权限、已完成安装和构建的 Kongming 工作区，以及可独立运行的 Node 24.9+。在项目根执行：
+
+```sh
+git submodule update --init vendor/kmh-scening
+KMH_SOURCE_ROOT=<kmh-repo> KMH_NODE_BINARY=<portable-node> desktop/scripts/run.sh run models:sync
+```
+
+同步从子模块读取已提交的 `lib/` 和 bundle，从 Kongming 工作区获取宿主、profile 和依赖。`snapshot.json` 记录插件提交和归档哈希。`node desktop/scripts/prepare-kmh.mjs --repack` 可清理并重新压缩已有快照，保留源版本。快照清理和资源链接的回归入口为 `desktop/tests/kmh-runtime-snapshot.test.mjs`。
 
 ## Changelog
 

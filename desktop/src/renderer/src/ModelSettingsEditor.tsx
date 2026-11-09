@@ -184,6 +184,8 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
       </section>
     );
   const { value } = state;
+  const providerLabel = (id: string) =>
+    value.catalog.find((entry) => entry.id === id)?.label ?? id;
   const provider = value.catalog.find((entry) => entry.id === draft.provider);
   const providerModels = provider?.models ?? [];
   const model = providerModels.find((entry) => entry.id === draft.model);
@@ -251,7 +253,7 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
         <p className="model-analysis-current">
           当前使用{' '}
           {currentProvider && currentModel
-            ? `${currentProvider.provider} / ${currentModel.name}`
+            ? `${providerLabel(currentProvider.provider)} / ${currentModel.name}`
             : '待配置'}
         </p>
         <div className="model-current">
@@ -261,7 +263,7 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
             value={analysisProvider?.provider}
             options={value.saved.map((entry) => ({
               id: entry.provider,
-              name: entry.provider,
+              name: providerLabel(entry.provider),
               ...(entry.credential === 'missing'
                 ? { unavailable: '待填写密钥' }
                 : entry.models.some((item) => item.image)
@@ -335,11 +337,15 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
         {value.saved.map((entry) => (
           <div className="model-provider-card" key={entry.provider}>
             <div className="model-provider-name">
-              <strong>{entry.provider}</strong>
+              <strong>{providerLabel(entry.provider)}</strong>
               <span
                 className={`model-key-dot ${entry.credential === 'missing' ? 'missing' : ''}`}
                 aria-label={
-                  entry.credential === 'missing' ? '待填写密钥' : '凭据已配置'
+                  entry.credential === 'missing'
+                    ? '待填写密钥'
+                    : entry.credential === 'local'
+                      ? '本地服务'
+                      : '凭据已配置'
                 }
               />
               {value.selected?.provider === entry.provider && (
@@ -425,11 +431,13 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
           </button>
         </div>
         <p className="muted model-form-hint">
-          {editing
-            ? `编辑 ${editing}，留空密钥沿用已保存凭据。`
-            : draft.kind === 'catalog'
-              ? '从内置目录选择提供商，填写 API 密钥即可使用。'
-              : '连接自己的 API，填写支持图片输入与工具调用的模型。'}
+          {provider?.local && draft.kind === 'catalog'
+            ? `启动 ${provider.label ?? provider.id} 并准备所选模型。本机服务无需认证时，API 密钥可留空。`
+            : editing
+              ? `编辑 ${editing}，留空密钥沿用已保存凭据。`
+              : draft.kind === 'catalog'
+                ? '从内置目录选择提供商，填写 API 密钥即可使用。'
+                : '连接自己的 API，填写支持图片输入与工具调用的模型。'}
         </p>
         <label>
           提供商
@@ -446,7 +454,7 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
             >
               {value.catalog.map((entry) => (
                 <option key={entry.id} value={entry.id}>
-                  {entry.id}
+                  {entry.label ?? entry.id}
                 </option>
               ))}
             </ModelSelect>
@@ -474,9 +482,11 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
               placeholder={
                 savedDraft?.credential === 'saved'
                   ? '已保存，留空沿用'
-                  : provider?.env.length
-                    ? `留空使用环境认证（${provider.env[0]}）`
-                    : '填写 API 密钥'
+                  : provider?.local && draft.kind === 'catalog'
+                    ? '本机无需认证时留空'
+                    : provider?.env.length
+                      ? `留空使用环境认证（${provider.env[0]}）`
+                      : '填写 API 密钥'
               }
               onChange={(event) => update({ apiKey: event.target.value })}
             />

@@ -4,19 +4,17 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'src'))
-from scening.observer_config import load_config
 
 
-def generate(kmh):
+def generate(source):
     """只读外部schema，生成受支持的结果字段；未知类型直接报错以阻止静默漂移。"""
     node=shutil.which('node')
     if node is None:
         raise RuntimeError('系统 PATH 中找不到 Node，请检查已有 Node 的安装位置')
-    source=kmh/'packages/scene-observer/lib/schema.js'
+    if not source.is_file():
+        raise RuntimeError(f'找不到已构建的插件协议：{source}。请先准备 KMH 运行快照或构建指定的 Kongming 工作区。')
     script="""import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 const uri=pathToFileURL(process.argv[1]);
@@ -36,7 +34,7 @@ console.log(JSON.stringify(z.toJSONSchema(ObservationResultSchema)));
         if item.get('type')=='array':
             return 'List['+expression(item['items'])+']'
         raise ValueError('观察结果存在未支持类型：'+repr(item))
-    lines=['# 自动生成：外部 @kmh/scene-observer 的 ObservationResultSchema 为权威源。',
+    lines=['# 自动生成：外部 @kmh/x-scening 的 ObservationResultSchema 为权威源。',
            '# 更新/漂移检查：python scripts/sync_scening_contract.py [--check]。',
            'from typing import Annotated, Literal, List',
            'from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator','',
@@ -66,7 +64,11 @@ if __name__=='__main__':
     parser.add_argument('--kmh-repo',type=Path)
     parser.add_argument('--check',action='store_true')
     args=parser.parse_args()
-    content=generate((args.kmh_repo or load_config().kmhLauncher.parent.parent).resolve())
+    if args.kmh_repo is None:
+        plugin=ROOT/'desktop/.cache/kmh-runtime/node_modules/@kmh/x-scening'
+    else:
+        plugin=args.kmh_repo/'packages/kmh-plugin/kmh-scening'
+    content=generate((plugin/'lib/schema.js').resolve())
     target=ROOT/'src/scening/observation_generated.py'
     if args.check:
         if not target.exists() or target.read_text()!=content:

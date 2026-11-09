@@ -11,6 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { parseEnv } from 'node:util';
 import { parse, parseDocument } from 'yaml';
+import { z } from 'zod';
 import { ModelSettingsService } from '../src/main/models';
 import { SettingsService } from '../src/main/settings';
 import { ModelSettingsSchema } from '../src/shared/models';
@@ -54,7 +55,21 @@ const catalog = {
   ],
   protocols: ['openai-completions', 'anthropic-messages'],
   defaultSelection: { provider: 'minimax-cn', model: 'fixture-mini' },
-  defaultProviders: { 'minimax-cn': { apiKeyEnv: 'MINIMAX_CN_API_KEY' } },
+  defaultProviders: {
+    'minimax-cn': { apiKeyEnv: 'MINIMAX_CN_API_KEY' },
+    lmstudio: {
+      baseURL: 'http://127.0.0.1:1234/v1',
+      api: 'openai-completions',
+      headers: { Authorization: 'Bearer lm-studio' },
+      models: [{ id: 'qwen/qwen3-vl-4b' }, { id: 'qwen/qwen3-30b-a3b-2507' }],
+    },
+    ollama: {
+      baseURL: 'http://127.0.0.1:11434/v1',
+      api: 'openai-completions',
+      headers: { Authorization: 'Bearer ollama' },
+      models: [{ id: 'qwen3:8b', contextWindow: 131072, maxTokens: 16384 }],
+    },
+  },
 };
 
 async function fixture(
@@ -177,6 +192,100 @@ await test('models: 目录、图片能力、思考等级、密钥边界失败保
         reasoningEffort: 'imaginary',
       }),
     );
+  }));
+
+await test('models: LM Studio 从内置路由加入目录，只在本机允许留空密钥', () =>
+  fixture(async (service, home) => {
+    const local = {
+      ...request,
+      provider: 'lmstudio',
+      model: 'qwen/qwen3-vl-4b',
+      apiKey: '',
+      reasoningEffort: '',
+    };
+    const initial = await service.read();
+    const provider = initial.catalog.find((entry) => entry.id === 'lmstudio');
+    assert.equal(provider?.label, 'LM Studio');
+    assert.deepEqual(
+      provider?.models.map((entry) => entry.image),
+      [true, false],
+    );
+    assert.deepEqual(initial.saved, []);
+    await assert.rejects(
+      service.save({ ...local, baseURL: 'https://example.test/v1' }),
+      /密钥/,
+    );
+    await assert.rejects(
+      service.save({ ...local, model: 'qwen/qwen3-30b-a3b-2507' }),
+      /支持图片/,
+    );
+    const saved = await service.save(local);
+    assert.equal(saved.saved[0]?.credential, 'local');
+    assert.equal(saved.selected?.provider, 'lmstudio');
+    await assert.rejects(stat(path.join(home, '.env')), { code: 'ENOENT' });
+    await service.requireImageModel();
+    const patch: unknown = parse(
+      await readFile(path.join(home, 'observer-model.patch.yml'), 'utf8'),
+    );
+    assert.ok(Array.isArray(patch));
+    const profile = z
+      .object({
+        config: z.object({
+          providers: z.object({
+            lmstudio: z.object({
+              models: z.array(z.object({ input: z.array(z.string()) })),
+              baseURL: z.string(),
+              headers: z.object({ Authorization: z.string() }),
+            }),
+          }),
+        }),
+      })
+      .parse(patch[0]).config.providers.lmstudio;
+    assert.deepEqual(profile.models[0]?.input, ['text', 'image']);
+    assert.equal(profile.baseURL, 'http://127.0.0.1:1234/v1');
+    assert.equal(profile.headers.Authorization, 'Bearer lm-studio');
+    await service.save({ ...local, apiKey: 'fixture-lmstudio-key' });
+    assert.equal((await service.read()).saved[0]?.credential, 'saved');
+    assert.doesNotMatch(
+      await readFile(path.join(home, 'observer-model.patch.yml'), 'utf8'),
+      /Bearer lm-studio|fixture-lmstudio-key/,
+    );
+  }));
+
+await test('models: Ollama 显示图片预设，本机免密钥保存并通过分析校验', () =>
+  fixture(async (service, home) => {
+    const provider = (await service.read()).catalog.find(
+      (entry) => entry.id === 'ollama',
+    );
+    assert.equal(provider?.label, 'Ollama');
+    assert.equal(
+      provider?.models.find((model) => model.id === 'qwen3:8b')?.image,
+      false,
+    );
+    const local = {
+      ...request,
+      provider: 'ollama',
+      apiKey: '',
+      model: 'qwen3-vl:4b',
+      reasoningEffort: '',
+    };
+    await assert.rejects(
+      service.save({ ...local, model: 'qwen3:8b' }),
+      /支持图片/,
+    );
+    await assert.rejects(
+      service.save({ ...local, baseURL: 'https://example.test/v1' }),
+      /密钥/,
+    );
+    const saved = await service.save(local);
+    assert.equal(saved.saved[0]?.credential, 'local');
+    assert.equal(saved.saved[0]?.baseURL, 'http://127.0.0.1:11434/v1');
+    assert.deepEqual(saved.selected, {
+      provider: 'ollama',
+      model: local.model,
+    });
+    await assert.rejects(stat(path.join(home, '.env')), { code: 'ENOENT' });
+    await service.requireImageModel();
   }));
 
 await test('models: 识别既有KMH凭据、自定义API、模型切换和删除后重读', () =>

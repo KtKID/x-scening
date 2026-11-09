@@ -1,0 +1,12 @@
+{
+  "profile": "@kmh/profile-x-scening",
+  "platform": "darwin",
+  "arch": "arm64",
+  "kmhCommit": "92e51e85712e0805a918dd437ea07df68acb6537",
+  "kmhSceningCommit": "93a2133f7e7cad1f744e860934ff9822aa8b5d88",
+  "dshCommit": "ce7073d51254c26cd63b22a60835b8f948deb447",
+  "sha256": "5c1908d7636aaaffd637044e929740c34807d09223f35acad4bcf44ebca439b1",
+  "bytes": 75782287,
+  "providers": 41,
+  "packages": 403
+}

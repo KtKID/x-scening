@@ -82,6 +82,31 @@ class DailyReviewTests(unittest.TestCase):
         self.assertEqual(original, self.target.read_bytes())
         self.assertEqual(list(self.target.parent.glob('*.tmp')), [])
 
+    def test_daily_retry_keeps_selected_local_route(self):
+        """每日预算覆盖所选供应商的重试，完整保留已保存的本机路由。"""
+        kmh = self.home/'kmh'
+        kmh.mkdir()
+        route = {'api': 'openai-completions', 'baseURL': 'http://127.0.0.1:1234/v1',
+                 'headers': {'Authorization': 'Bearer lm-studio'}}
+        selected = {'provider': 'lmstudio', 'model': 'qwen/qwen3-vl-4b'}
+        original = yaml.safe_dump([
+            {'id': 'llm-pi-ai', 'config': {'providers': {'lmstudio': route, 'minimax-cn': {}}}},
+            {'id': 'agent-default-model', 'config': selected},
+        ])
+        saved = kmh/'observer-model.patch.yml'
+        saved.write_text(original)
+        def run(task, *, patch_path):
+            rows = yaml.safe_load(patch_path.read_text())
+            self.assertEqual(rows[1]['config']['providers'], {
+                'lmstudio': {**route, 'retryPolicy': {'mode': 'normal', 'maxRetries': 0}},
+                'minimax-cn': {},
+            })
+            self.assertEqual(rows[2]['config'], selected)
+            return '本机总结替身'
+        with patch.object(self.model, 'run', side_effect=run):
+            self.assertEqual(review_day(self.config, DAY, interpreter=self.model).status, 'ready')
+        self.assertEqual(saved.read_text(), original)
+
     def test_t2b_cached_only_reads_file_without_model(self):
         """只读模式：缺日文件返回空态且零模型调用、不写文件；有日文件则原样返回。"""
         result = review_day(self.config, DAY, cached_only=True, interpreter=self.model)

@@ -14,12 +14,12 @@ import { ModelCatalogSchema } from '../src/shared/models';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const desktop = path.join(root, 'desktop');
-const evidence = path.join(
-  root,
-  'reports/model-analysis-provider/20261106-01/evidence',
-);
+const evidence =
+  process.env.OBSERVER_MODELS_TEST_EVIDENCE ??
+  path.join(root, 'reports/model-analysis-provider/20261106-01/evidence');
 const pictures = evidence;
 const appPath = process.env.OBSERVER_MODELS_TEST_APP ?? desktop;
+const packagedExecutable = process.env.OBSERVER_MODELS_TEST_EXECUTABLE;
 await mkdir(pictures, { recursive: true });
 await mkdir(evidence, { recursive: true });
 const temporary = await mkdtemp(path.join(root, 'tmp/model-window-'));
@@ -55,11 +55,13 @@ for (const provider of catalog.catalog)
 for (const name of Object.keys(testEnv))
   if (name.startsWith('SCENING_KEY_')) delete testEnv[name];
 const app = await electron.launch({
-  executablePath: path.join(
-    desktop,
-    'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',
-  ),
-  args: [appPath],
+  executablePath:
+    packagedExecutable ??
+    path.join(
+      desktop,
+      'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',
+    ),
+  args: packagedExecutable ? [] : [appPath],
   env: {
     ...testEnv,
     OBSERVER_PROJECT_ROOT: temporary,
@@ -88,14 +90,29 @@ try {
   const models = analysis.getByRole('group', { name: '分析模型' });
   const apply = analysis.getByRole('button', { name: '应用到分析' });
   assert.equal(await supplier.isDisabled(), true);
+  const expectedProviders = catalog.catalog.map((entry) => ({
+    id: entry.id,
+    label: entry.label ?? entry.id,
+  }));
+  if (catalog.defaultProviders.lmstudio) {
+    expectedProviders.push({ id: 'lmstudio', label: 'LM Studio' });
+  }
+  if (catalog.defaultProviders.ollama) {
+    expectedProviders.push({ id: 'ollama', label: 'Ollama' });
+  }
+  if (expectedProviders.length > catalog.catalog.length) {
+    expectedProviders.sort((a, b) => a.id.localeCompare(b.id));
+  }
   assert.deepEqual(
     await section
       .getByLabel('提供商', { exact: true })
       .locator('option')
       .allTextContents(),
-    catalog.catalog.map((entry) => entry.id),
+    expectedProviders.map((entry) => entry.label),
   );
-  observations.push(`供应商目录与KMH逐项一致：${catalog.catalog.length}项。`);
+  observations.push(
+    `供应商目录包括通用目录和包内本地预设：${expectedProviders.length}项。`,
+  );
   await section.getByLabel('提供商', { exact: true }).selectOption('openai');
   await section
     .getByLabel('供应商模型', { exact: true })
@@ -326,6 +343,78 @@ try {
     true,
   );
   observations.push('切换数据目录后模型列表刷新为新目录状态，旧目录凭据保留。');
+  if (catalog.defaultProviders.lmstudio) {
+    await section
+      .getByLabel('提供商', { exact: true })
+      .selectOption('lmstudio');
+    const localModels = section.getByLabel('供应商模型', { exact: true });
+    await localModels.selectOption('qwen/qwen3-vl-4b');
+    assert.equal(
+      await section.getByLabel('API 密钥', { exact: true }).inputValue(),
+      '',
+    );
+    const textOption = localModels.locator(
+      'option[value="qwen/qwen3-30b-a3b-2507"]',
+    );
+    assert.ok(
+      await textOption.evaluate(
+        (element) => element instanceof HTMLOptionElement && element.disabled,
+      ),
+    );
+    await section
+      .locator('.model-provider-form')
+      .screenshot({ path: path.join(pictures, 'lm-studio.png') });
+    await section
+      .getByRole('button', { name: '保存供应商', exact: true })
+      .click();
+    await analysis
+      .getByText('当前使用 LM Studio / qwen/qwen3-vl-4b', { exact: true })
+      .waitFor();
+    const settings = await page.evaluate(() =>
+      window.observer?.readModelSettings(),
+    );
+    assert.equal(
+      settings?.saved.find((entry) => entry.provider === 'lmstudio')
+        ?.credential,
+      'local',
+    );
+    observations.push(
+      'LM Studio 在提供商下拉框中可选。图片模型可保存，API 密钥留空。',
+    );
+  }
+  if (catalog.defaultProviders.ollama) {
+    await section.getByLabel('提供商', { exact: true }).selectOption('ollama');
+    const localModels = section.getByLabel('供应商模型', { exact: true });
+    await localModels.selectOption('qwen3-vl:4b');
+    assert.ok(
+      await localModels
+        .locator('option[value="qwen3:8b"]')
+        .evaluate(
+          (element) => element instanceof HTMLOptionElement && element.disabled,
+        ),
+    );
+    assert.equal(
+      await section.getByLabel('API 密钥', { exact: true }).inputValue(),
+      '',
+    );
+    await section
+      .locator('.model-provider-form')
+      .screenshot({ path: path.join(pictures, 'ollama.png') });
+    await section
+      .getByRole('button', { name: '保存供应商', exact: true })
+      .click();
+    await section
+      .getByRole('button', { name: '编辑供应商 ollama', exact: true })
+      .waitFor();
+    const settings = await page.evaluate(() =>
+      window.observer?.readModelSettings(),
+    );
+    assert.equal(
+      settings?.saved.find((entry) => entry.provider === 'ollama')?.credential,
+      'local',
+    );
+    observations.push('Ollama 可选，Qwen3-VL 可免密钥保存，文本模型禁选。');
+  }
   assert.deepEqual(errors, []);
   if (process.env.OBSERVER_TEST_COVERAGE === '1') {
     const coverage = await page.coverage.stopJSCoverage();

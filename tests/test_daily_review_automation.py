@@ -213,7 +213,7 @@ class StateTests(unittest.TestCase):
     def test_actual_process_preserves_long_error(self):
         from scening.daily_review_state import generate_day,inspect_day
         self.periods()
-        message='scene-observer: SERVER: 开始\n'+'服务端响应详情'*900+'\n完整结尾'
+        message='x-scening: SERVER: 开始\n'+'服务端响应详情'*900+'\n完整结尾'
         launcher=self.config.home/'model.mjs'
         launcher.write_text('process.stderr.write('+json.dumps(message)+');process.exit(2);')
         config=self.config.with_overrides(kmhLauncher=launcher)

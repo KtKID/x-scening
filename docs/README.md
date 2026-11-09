@@ -169,7 +169,7 @@ sequenceDiagram
     participant R as 运行调度器
     participant M as Memory
     participant F as home 文件
-    participant K as KMH scene_observer
+    participant K as KMH x-scening
     participant L as logs 日志
 
     R->>R: 轮次边界检查配置总结周期的窗口
