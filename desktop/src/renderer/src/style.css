@@ -2347,6 +2347,52 @@ button:disabled {
 .task-timeline h2 {
   margin: 8px 0 24px;
 }
+.task-line {
+  padding: 12px 24px 32px;
+}
+.task-line-task {
+  margin-bottom: 14px;
+  border: 1px solid var(--rule);
+  border-left-width: 5px;
+  border-radius: 9px;
+  background: #fbf7ed;
+}
+.task-line-task summary {
+  padding: 16px 18px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.task-line-task summary:focus-visible {
+  outline: 2px solid #b27b24;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.task-line-task summary span {
+  margin-inline-start: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.task-line-task ol {
+  margin: 0;
+  padding: 0 18px;
+  list-style: none;
+}
+.task-line-task li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--rule);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.task-line-task time {
+  color: #726853;
+  font-variant-numeric: tabular-nums;
+}
+.task-line-task li strong {
+  font-size: 12px;
+}
 .task-segment {
   display: block;
   width: 100%;

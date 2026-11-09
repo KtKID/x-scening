@@ -20,6 +20,7 @@ import {
   ImageIcon,
   Images,
   ListTodo,
+  ListTree,
   RefreshCw,
   Play,
   Square,
@@ -43,6 +44,7 @@ import type {
   ArchiveImageReply,
 } from '../../shared/protocol';
 import { TaskTimeline } from './TaskTimeline';
+import { TaskLine } from './TaskLine';
 import { TaskDetails } from './TaskDetails';
 import type { z } from 'zod';
 import type { TimelineReadReplySchema } from '../../shared/scening.generated';
@@ -147,7 +149,7 @@ const bridge = window.observer ?? browserBridge;
 declare const __OBSERVER_VERSION__: string;
 declare const __OBSERVER_SIDEBAR_VERSION__: string;
 
-type Page = 'timeline' | 'summaries' | 'settings' | 'backfill';
+type Page = 'timeline' | 'task-line' | 'summaries' | 'settings' | 'backfill';
 type SummaryTab = 'periodic' | 'daily';
 type DailyReview = Extract<DailyReviewReply, { status: 'ready' }>['review'];
 /** 总结页每日tab的只读快照；生成中与失败提示由独立状态表达，旧正文保留。 */
@@ -216,6 +218,7 @@ export function App() {
   const workspaceBody = useRef<HTMLDivElement>(null);
   const pageScroll = useRef<Record<Page, number>>({
     timeline: 0,
+    'task-line': 0,
     summaries: 0,
     settings: 0,
     backfill: 0,
@@ -560,7 +563,13 @@ export function App() {
   );
   const selected =
     snapshot.activities.find((activity) => activity.id === selectedId) ?? null;
-  const taskView = taskReply?.day === day ? taskReply.view : null;
+  const currentTaskReply = taskReply?.day === day ? taskReply : null;
+  const taskView = currentTaskReply?.view ?? null;
+  const taskLineView =
+    source === 'local' &&
+    currentTaskReply?.sourceRevision === snapshot.sourceRevision
+      ? taskView
+      : null;
   const pendingCount = taskReply?.day === day ? taskReply.pendingCount : null;
   const organizing = backgrounds?.organizing;
   const organizingDay = organizing?.day ?? day;
@@ -577,9 +586,11 @@ export function App() {
     ? `整理中${backgrounds.backfill.activeDay ? ` · ${backgrounds.backfill.activeDay}` : ''}`
     : '整理空闲';
   const taskSegment =
-    taskView?.segments.find(
-      (s) => s.segmentId === (retainedTaskSegment ?? selectedSegment),
-    ) ?? null;
+    page === 'task-line'
+      ? null
+      : (taskView?.segments.find(
+          (s) => s.segmentId === (retainedTaskSegment ?? selectedSegment),
+        ) ?? null);
   const selectedTask = taskView?.tasks.find(
     (t) => t.taskId === taskSegment?.taskId,
   );
@@ -651,6 +662,14 @@ export function App() {
           >
             <ListTodo />
             <span>时间线</span>
+          </button>
+          <button
+            className={`nav-item ${page === 'task-line' ? 'active' : ''}`}
+            onClick={() => goPage('task-line')}
+            aria-current={page === 'task-line' ? 'page' : undefined}
+          >
+            <ListTree />
+            <span>任务线</span>
           </button>
           <button
             className={`nav-item ${page === 'summaries' ? 'active' : ''}`}
@@ -878,11 +897,12 @@ export function App() {
               ))}
             </div>
           )}
-          {page === 'timeline' && taskReply?.organizing === 'running' && (
-            <p className="muted">正在关联当天任务，已有记录可继续查看。</p>
-          )}
-          {page === 'timeline' &&
-            taskReply?.issues.map((issue) => (
+          {(page === 'timeline' || page === 'task-line') &&
+            currentTaskReply?.organizing === 'running' && (
+              <p className="muted">正在关联当天任务，已有记录可继续查看。</p>
+            )}
+          {(page === 'timeline' || page === 'task-line') &&
+            currentTaskReply?.issues.map((issue) => (
               <p role="status" className="issue-banner" key={issue}>
                 {issue}
               </p>
@@ -926,6 +946,14 @@ export function App() {
               />
             )
           )}
+          <div hidden={page !== 'task-line'}>
+            <TaskLine
+              key={`${source}:${day}`}
+              view={taskLineView}
+              activities={snapshot.activities}
+              loading={load.status === 'loading'}
+            />
+          </div>
           {page === 'summaries' && (
             <section className="content-page">
               <div
