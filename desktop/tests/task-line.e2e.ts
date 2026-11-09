@@ -50,8 +50,18 @@ try {
     end: `${day}T${time === '10:20:11' ? '10:20:35' : time}+08:00`,
     app,
     analysis: `【测试数据】${analysis}`,
-    ...(time === '10:20:00' ? { tokenCount: 600 } : {}),
-    ...(time === '10:20:11' ? { tokenCount: 400 } : {}),
+    ...(time === '10:20:00'
+      ? {
+          tokenCount: 600,
+          tokenBreakdown: { inputTokens: 550, outputTokens: 50 },
+        }
+      : {}),
+    ...(time === '10:20:11'
+      ? {
+          tokenCount: 400,
+          tokenBreakdown: { inputTokens: 300, outputTokens: 100 },
+        }
+      : {}),
     screenshot: 'fixture.jpg',
     mini: 'fixture.jpg',
   }));
@@ -78,13 +88,15 @@ branches = [
 tasks = [dict(taskId=key, day=day, title=title, object=title, goal=title)
          for key, title in [('login', '修复登录超时'), ('release', '准备发布')]]
 assignments = []
-for row, links in zip(rows, branches):
+for index, (row, links) in enumerate(zip(rows, branches)):
     proof = dict(activityId=row['id'], sourceSignature=row['signature'], excerpt=row['analysis'])
     assignments.append(dict(activityId=row['id'], sourceSignature=row['signature'],
+        associationBatchId='release-batch' if index in (1, 2) else None,
         taskLinks=[dict(taskId=key, action=action, evidence=[proof]) for key, action in links]))
 doc = dict(schemaVersion=2, day=day, generatedAt=rows[-1]['end'],
            coveredUntil=rows[-1]['end'], semanticRevision='', tasks=tasks,
-           assignments=assignments, progress=[])
+           assignments=assignments, progress=[], associationBatches={
+               'release-batch':dict(batchId='release-batch',tokenCount=11845,activityCount=2)})
 (home/'task-timeline'/f'{day}.json').write_text(json.dumps(doc, ensure_ascii=False))
 # 两条发布活动共用一个连续片段；第二条在中断后还出现在另一个片段。
 points = [(rows[1], '10:20:00'), (rows[2], '10:20:11'),
@@ -124,7 +136,26 @@ breaks = [dict(kind='point', at=f'{day}T10:20:20+08:00', runId='fixture', reason
     const chrome = page.getByRole('button', { name: 'Chrome', exact: true });
     const cards = page.getByTestId('activity-card');
     await page.getByRole('heading', { name: '今天推进的事情' }).waitFor();
-    await cards.getByText('token:1000', { exact: true }).waitFor();
+    const releaseCards = page
+      .locator('.task-segment')
+      .filter({ hasText: '准备发布' });
+    const releaseButtons = releaseCards.getByRole('button', {
+      name: 'token详情',
+    });
+    let foundMerged = false;
+    for (const button of await releaseButtons.all()) {
+      await button.hover();
+      const usage = page.getByRole('tooltip');
+      const content = await usage.innerText();
+      if (!/图片分析\s+输入 850 \+ 输出 150 = 总量 1000/.test(content))
+        continue;
+      assert.match(content, /任务关联（2 条共用）\s+11845/);
+      assert.equal(await usage.getByText('11845', { exact: true }).count(), 1);
+      foundMerged = true;
+      break;
+    }
+    assert.ok(foundMerged);
+    console.log('合并卡的图片量相加，同一关联批次只显示一次');
     await cards.filter({ hasText: '浏览文件' }).waitFor();
     await chrome.click();
     assert.equal(await cards.count(), 1);

@@ -151,6 +151,24 @@ export const ObservationResultSchema = z.strictObject({
   schema_version: z.literal(1),
 });
 
+export const TokenBreakdownSchema = z.strictObject({
+  inputTokens: z.number().int().min(0).max(9007199254740991),
+  outputTokens: z.number().int().min(0).max(9007199254740991),
+});
+
+export const TokenStepSchema = z.strictObject({
+  kind: z.enum(['request', 'attempt']),
+  tool: z
+    .union([
+      z.enum(['read_image', 'submit_observation', 'read', 'task-connect']),
+      z.null(),
+    ])
+    .optional()
+    .default(null),
+  totalTokens: z.number().int().min(0).max(9007199254740991),
+  breakdown: z.union([TokenBreakdownSchema, z.null()]).optional().default(null),
+});
+
 export const ActivityFrameSchema = z.strictObject({
   capturedAt: z.iso.datetime({ offset: true }),
   screenshot: z.string(),
@@ -174,6 +192,14 @@ export const ActivityEventSchema = z.looseObject({
     .default(null),
   tokenCount: z
     .union([z.number().int().min(0).max(9007199254740991), z.null()])
+    .optional()
+    .default(null),
+  tokenBreakdown: z
+    .union([TokenBreakdownSchema, z.null()])
+    .optional()
+    .default(null),
+  tokenSteps: z
+    .union([z.array(TokenStepSchema), z.null()])
     .optional()
     .default(null),
   source: z.literal('screen').optional().default('screen'),
@@ -403,6 +429,7 @@ export const AssignmentSchema = z.strictObject({
     .optional()
     .default(2),
   unassignedEvidence: z.array(EvidenceSchema).optional().default([]),
+  associationBatchId: z.union([z.string(), z.null()]).optional().default(null),
 });
 
 export const ProgressSchema = z.strictObject({
@@ -412,6 +439,16 @@ export const ProgressSchema = z.strictObject({
   kind: z.enum(['observed', 'ai_reported', 'inferred', 'unknown']),
   completionScope: z.union([z.string(), z.null()]).optional().default(null),
   evidence: z.array(EvidenceSchema).min(1),
+});
+
+export const AssociationUsageSchema = z.strictObject({
+  batchId: z.string().min(1),
+  tokenCount: z.number().int().min(0).max(9007199254740991),
+  tokenSteps: z
+    .union([z.array(TokenStepSchema), z.null()])
+    .optional()
+    .default(null),
+  activityCount: z.number().int().min(1),
 });
 
 export const DayTasksSchema = z.strictObject({
@@ -426,6 +463,7 @@ export const DayTasksSchema = z.strictObject({
   tasks: z.array(TaskSchema),
   assignments: z.array(AssignmentSchema),
   progress: z.array(ProgressSchema),
+  associationBatches: z.record(z.string(), AssociationUsageSchema).optional(),
 });
 
 export const ProposedTaskSchema = z.strictObject({
@@ -530,6 +568,9 @@ export const DayTaskViewSchema = z.strictObject({
   start: z.union([z.string(), z.null()]),
   end: z.union([z.string(), z.null()]),
   coveredUntil: z.union([z.string(), z.null()]),
+  associationUsage: z
+    .record(z.string(), z.union([AssociationUsageSchema, z.null()]))
+    .optional(),
 });
 
 export const SampleSchema = z.strictObject({

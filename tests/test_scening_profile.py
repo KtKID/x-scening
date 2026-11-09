@@ -36,6 +36,9 @@ class SceningProfileTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.home=Path(temporary.name)
         self.config=load_config().with_overrides(home=self.home,screenshotDir=self.home/'pictures',kmhProfile='x-scening',taskTypes=['研究','写作'])
+        launcher_env=patch.dict('os.environ', {'SCENING_KMH_LAUNCHER': str(self.home/'kmh.mjs')})
+        launcher_env.start()
+        self.addCleanup(launcher_env.stop)
         self.image=self.home/'input.jpg'
         with Image.new('RGB',(120,60),'blue') as image:
             image.save(self.image,'JPEG')
@@ -59,11 +62,17 @@ if config['mode']=='summary':
  raise SystemExit(0)
 data='''+repr(RESULT)+'''
 if case=='missing': raise SystemExit(0)
-if case=='usage':
+if case in ('usage','mismatch'):
  for entry in yaml.safe_load(patch.read_text())[1:]:
   if 'insert' in entry:
-   usage=entry['insert'][0]['config']['resultFile']
-   pathlib.Path(usage).write_text('10000000')
+   usage=entry['insert'][0]['config']
+   pathlib.Path(usage['resultFile']).write_text('10000000')
+   if 'breakdownFile' in usage:
+    split={'inputTokens':9999900,'outputTokens':100 if case=='usage' else 1}
+    pathlib.Path(usage['breakdownFile']).write_text(json.dumps(split))
+    if 'stepsFile' in usage:
+     step={'kind':'request','tool':'submit_observation','totalTokens':10000000,'breakdown':split}
+     pathlib.Path(usage['stepsFile']).write_text(json.dumps([step]))
 
 if case=='version': data['schema_version']=2
 if case=='blank': data['visible_activity']='   '
@@ -94,6 +103,7 @@ raise SystemExit(7 if case=='failure' else 0)
         self.assertEqual(request['config']['mode'],'analysis')
         self.assertEqual(request['config']['inputFile'],str(self.image.resolve()))
         self.assertTrue(Path(request['config']['resultFile']).is_absolute())
+        self.assertIn('read_image',request['task'])
         self.assertIn('submit_observation',request['task'])
         self.assertIn(frames[0]['capturedAt'],request['task'])
         self.assertIn(json.dumps(['研究','写作'],ensure_ascii=False),request['task'])
@@ -102,6 +112,19 @@ raise SystemExit(7 if case=='failure' else 0)
         self.assertIn('可见操作与变化',request['task'])
         self.assertEqual(list((self.home/'kmh').glob('scening-call-*')),[])
         self.assertEqual(self.image.read_bytes(),self.before)
+
+    def test_direct_image_runtime_uses_attachment_prompt(self):
+        """有直传能力时，路径只交给插件，提示词引导模型看附件并提交。"""
+        (self.home/'manifest.json').write_text(json.dumps({
+            'profile': '@kmh/profile-x-scening', 'directImageInput': True,
+        }))
+        self.assertEqual(self.interpreter().analyze(self.image).model_dump(),RESULT)
+        request=json.loads((self.home/'request.json').read_text())
+        self.assertEqual(request['config']['inputFile'],str(self.image.resolve()))
+        self.assertIn('查看本消息附带的拼图',request['task'])
+        self.assertIn('submit_observation',request['task'])
+        self.assertNotIn('read_image',request['task'])
+        self.assertNotIn(str(self.image),request['task'])
 
     def test_missing_invalid_and_failed_results_are_rejected(self):
         """缺结果、坏JSON、错误版本/字段/标签及非零退出都保持失败并清理临时文件。"""
@@ -155,11 +178,28 @@ raise SystemExit(7 if case=='failure' else 0)
         self.assertIn('observation',row)
         self.assertEqual(row['observation'],RESULT)
         self.assertEqual(row['tokenCount'],10000000)
+        self.assertEqual(row['tokenBreakdown'],{'inputTokens':9999900,'outputTokens':100})
+        self.assertEqual(row['tokenSteps'], [{
+            'kind': 'request', 'tool': 'submit_observation', 'totalTokens': 10000000,
+            'breakdown': {'inputTokens': 9999900, 'outputTokens': 100},
+        }])
         self.assertIn('可见事实：'+RESULT['visible_activity'],row['analysis'])
         self.assertIn(RESULT['inferred_intent'],row['analysis'])
         self.assertIn('观察到的变化：'+RESULT['stage_and_evidence'],row['analysis'])
         self.assertNotIn('完成状态证据：',row['analysis'])
         self.assertEqual(len(row['frames']),3)
+
+    def test_inconsistent_breakdown_retains_the_reported_total(self):
+        """用量分项与总量冲突时沿用真实总量。"""
+        launcher=self.home/'kmh.mjs'
+        launcher.with_name('kmh-token-usage.mjs').touch()
+        self.config=self.config.with_overrides(kmhLauncher=launcher)
+        with patch.dict('os.environ', {'SCENING_KMH_LAUNCHER': str(launcher)}):
+            engine=self.interpreter('mismatch')
+        result=engine.analyze(self.image)
+        self.assertEqual(result.tokenCount,10000000)
+        self.assertIsNone(result.tokenBreakdown)
+        self.assertIsNone(result.tokenSteps)
 
     def test_cancel_cleans_call_files_and_preserves_image(self):
         """专用任务执行中取消，模型进程回收后临时配置/结果清理，原图保留。"""

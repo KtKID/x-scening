@@ -28,13 +28,17 @@ def project_day(config,day):
                 if any(not e.excerpt.strip() or e.excerpt not in row['analysis'] or any(i>len(row.get('frames') or []) for i in e.frameIndexes) for e in references):
                     issues.append('任务关系暂时不可用：原文或截图范围校验失败');doc=None;break
     links={a.activityId:a.taskLinks for a in doc.assignments if a.activityId in by_id and a.sourceSignature==by_id[a.activityId]['signature']} if doc else {}
+    association_usage={
+        assignment.activityId: doc.associationBatches.get(assignment.associationBatchId)
+        for assignment in doc.assignments if assignment.activityId in links
+    } if doc else {}
     memberships={identity:{link.taskId for link in items} for identity,items in links.items()}
     unresolved={a.activityId:a.unassignedEvidence for a in doc.assignments} if doc else {}
     assignments={identity:next(iter(ids)) if len(ids)==1 and not unresolved.get(identity) else None for identity,ids in memberships.items()}
     tasks=[t for t in doc.tasks if any(t.taskId in ids for ids in memberships.values())] if doc else []
     # 完成范围只在只读投影中清空，历史日文件与原始进展证据继续保留。
     progress=[p.model_copy(update={'completionScope':None}) for p in doc.progress if p.taskId in {t.taskId for t in tasks} and all(e.activityId in by_id and by_id[e.activityId]['signature']==e.sourceSignature and any(link.taskId==p.taskId and (link.legacy or any(e.excerpt in own.excerpt for own in link.evidence)) for link in links.get(e.activityId,[])) and e.excerpt in by_id[e.activityId]['analysis'] and all(1<=i<=len(by_id[e.activityId].get('frames') or []) for i in e.frameIndexes) for e in p.evidence)] if doc else []
-    result=DayTaskView(day=day,tasks=tasks,segments=[],progress=progress,slices=[],points=[],totals=[],issues=issues,start=None,end=None,coveredUntil=doc.coveredUntil if doc else None)
+    result=DayTaskView(day=day,tasks=tasks,segments=[],progress=progress,slices=[],points=[],totals=[],issues=issues,start=None,end=None,coveredUntil=doc.coveredUntil if doc else None,associationUsage=association_usage)
     if not rows:return result
     result.start=min(rows,key=lambda r:seconds(r['start']))['start'];result.end=max(rows,key=lambda r:seconds(r['end']))['end']
     lo=seconds(result.start);hi=seconds(result.end);strings={seconds(result.start):result.start,seconds(result.end):result.end}

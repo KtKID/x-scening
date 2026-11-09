@@ -11,9 +11,34 @@ from scening.observation_generated import ObservationResult
 TokenCount = Annotated[int, Field(strict=True, ge=0, le=2**53-1)]
 
 
+class TokenBreakdown(BaseModel):
+    """模型输入和输出，缓存计入输入。"""
+    model_config = ConfigDict(extra='forbid', frozen=True)
+    inputTokens: TokenCount
+    outputTokens: TokenCount
+
+
+class TokenStep(BaseModel):
+    """一个模型请求或带已报告用量的重试。"""
+    model_config = ConfigDict(extra='forbid', frozen=True)
+    kind: Literal['request', 'attempt']
+    tool: Optional[Literal['read_image', 'submit_observation', 'read', 'task-connect']] = None
+    totalTokens: TokenCount
+    breakdown: Optional[TokenBreakdown] = None
+
+    @model_validator(mode='after')
+    def check_breakdown(self):
+        """逐请求分项必须与供应商总量一致。"""
+        if self.breakdown and self.breakdown.inputTokens + self.breakdown.outputTokens != self.totalTokens:
+            raise ValueError('请求分项与总量不一致')
+        return self
+
+
 class AnalyzedObservation(ObservationResult):
     """携带运行时报告的用量，序列化观察工具结果时仅保留工具原有字段。"""
     tokenCount: TokenCount = Field(exclude=True)
+    tokenBreakdown: Optional[TokenBreakdown] = Field(default=None, exclude=True)
+    tokenSteps: Optional[list[TokenStep]] = Field(default=None, exclude=True)
 
 
 def observation_fields(result: ObservationResult):
@@ -21,6 +46,10 @@ def observation_fields(result: ObservationResult):
     fields = {'observation': result.model_dump(mode='json')}
     if isinstance(result, AnalyzedObservation):
         fields['tokenCount'] = result.tokenCount
+        if result.tokenBreakdown is not None:
+            fields['tokenBreakdown'] = result.tokenBreakdown.model_dump(mode='json')
+        if result.tokenSteps:
+            fields['tokenSteps'] = [step.model_dump(mode='json') for step in result.tokenSteps]
     return fields
 
 
@@ -76,6 +105,8 @@ class ActivityEvent(BaseModel):
     analysis: str = Field(min_length=1)
     observation: Optional[ObservationResult] = None
     tokenCount: Optional[TokenCount] = None
+    tokenBreakdown: Optional[TokenBreakdown] = None
+    tokenSteps: Optional[list[TokenStep]] = None
     source: Literal['screen'] = 'screen'
     screenshot: str
     mini: str

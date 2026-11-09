@@ -2404,11 +2404,17 @@ button:disabled {
   border-radius: 9px;
   background: #fbf7ed;
   color: inherit;
-  cursor: pointer;
 }
-.task-segment[aria-pressed='true'] {
+.task-segment:has(> .task-card-select[aria-pressed='true']) {
   outline: 2px solid #6d8269;
   outline-offset: 2px;
+}
+.task-card-select {
+  display: block;
+  width: 100%;
+  padding: 0;
+  text-align: inherit;
+  background: transparent;
 }
 .task-segment.related {
   background: #f4f2df;
@@ -2716,15 +2722,83 @@ button:disabled {
 .task-card-footer > .original-record-link {
   margin-top: 0;
 }
-.task-card-tokens {
+.task-card-token {
   margin-inline-start: auto;
-  min-inline-size: min(100%, 14ch);
-  max-inline-size: 100%;
-  color: #77796d;
+}
+.task-card-token-button {
+  padding: 4px 7px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  color: #666151;
+  font-size: 12px;
+}
+.task-card-token-panel {
+  inset: auto;
+  bottom: anchor(top);
+  right: anchor(right);
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: #fffaf0;
+  color: var(--ink);
+  box-shadow: 0 4px 14px #6b572425;
+  max-inline-size: min(300px, calc(100vw - 16px));
+  box-sizing: border-box;
+  max-block-size: min(18rem, 45vh, var(--token-space-above, 45vh));
+  overflow: auto;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  transform-origin: bottom right;
+}
+.task-card-token-panel:popover-open {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  animation: token-panel-open 140ms ease-out;
+}
+.task-card-token-panel
+  > div:not(.task-card-image-usage, .task-card-token-step) {
+  display: contents;
+}
+.task-card-image-usage {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px 12px;
+}
+.task-card-image-usage dd {
+  margin-inline-start: auto;
+}
+.task-card-token-panel dd {
+  margin: 0;
+  text-align: right;
+}
+.task-card-token-step,
+.task-card-token-batch > .task-card-image-usage {
+  grid-column: 1 / -1;
+}
+.task-card-token-step {
+  display: grid;
+  gap: 2px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--rule);
+}
+.task-card-token-step dd {
   text-align: left;
-  overflow-wrap: anywhere;
+}
+@keyframes token-panel-open {
+  from {
+    transform: scaleY(0.15);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-card-token-panel:popover-open {
+    animation: none;
+  }
 }
 .evidence-images,
 .frame-picker {

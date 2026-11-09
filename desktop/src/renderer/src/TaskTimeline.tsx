@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import type { z } from 'zod';
 import type {
   DayTaskViewSchema,
+  AssociationUsageSchema,
   SegmentSchema,
+  TokenStepSchema,
 } from '../../shared/scening.generated';
 import type { TimelineActivity } from '../../shared/protocol';
 import { clock } from '../../shared/protocol';
@@ -15,6 +17,177 @@ import {
 import { TaskTypeLabels } from './TaskTypeLabels';
 export type View = z.infer<typeof DayTaskViewSchema>;
 export type Segment = z.infer<typeof SegmentSchema>;
+type AssociationUsage = z.infer<typeof AssociationUsageSchema>;
+type TokenStep = z.infer<typeof TokenStepSchema>;
+
+const tokenToolNames = {
+  read_image: '读取拼图',
+  submit_observation: '提交观察',
+  read: '读取活动资料',
+  'task-connect': '提交关联',
+};
+
+function tokenFormula(total: number | null, breakdown: TokenStep['breakdown']) {
+  return breakdown
+    ? `输入 ${String(breakdown.inputTokens)} + 输出 ${String(breakdown.outputTokens)} = 总量 ${String(total)}`
+    : (total ?? '未记录');
+}
+
+function TokenStepRows({
+  steps,
+  prefix = '',
+  finalLabel = '',
+}: {
+  steps?: TokenStep[] | null;
+  prefix?: string;
+  finalLabel?: string;
+}) {
+  return steps?.map((step, index) => {
+    const purpose =
+      step.kind === 'attempt'
+        ? '重试'
+        : step.tool
+          ? tokenToolNames[step.tool]
+          : index === steps.length - 1
+            ? finalLabel
+            : '';
+    return (
+      <div className="task-card-token-step" key={index}>
+        <dt>
+          {prefix}请求 {index + 1}
+          {purpose && ` · ${purpose}`}
+        </dt>
+        <dd>
+          {step.breakdown
+            ? tokenFormula(step.totalTokens, step.breakdown)
+            : `输入未记录 · 输出未记录 · 总量 ${String(step.totalTokens)}`}
+        </dd>
+      </div>
+    );
+  });
+}
+
+function associationBreakdown(usage: AssociationUsage) {
+  const steps = usage.tokenSteps;
+  if (
+    !steps?.length ||
+    steps.reduce((total, step) => total + step.totalTokens, 0) !==
+      usage.tokenCount
+  )
+    return null;
+  return steps.reduce<TokenStep['breakdown']>(
+    (sum, { breakdown }) =>
+      sum && breakdown
+        ? {
+            inputTokens: sum.inputTokens + breakdown.inputTokens,
+            outputTokens: sum.outputTokens + breakdown.outputTokens,
+          }
+        : null,
+    { inputTokens: 0, outputTokens: 0 },
+  );
+}
+
+function TokenDetails({
+  imageTotal,
+  imageBreakdown,
+  imageActivities,
+  association,
+}: {
+  imageTotal: number | null;
+  imageBreakdown: TimelineActivity['tokenBreakdown'];
+  imageActivities: TimelineActivity[];
+  association: (AssociationUsage | null | undefined)[];
+}) {
+  const id = useId();
+  const anchor = `--token-${id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const panel = useRef<HTMLDListElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const batches = new Map<string, AssociationUsage>();
+  for (const usage of association) {
+    if (usage) batches.set(usage.batchId, usage);
+  }
+  const show = () => {
+    const top = trigger.current?.getBoundingClientRect().top ?? 0;
+    panel.current?.style.setProperty(
+      '--token-space-above',
+      `${Math.max(0, top - 8)}px`,
+    );
+    panel.current?.showPopover();
+  };
+  const hide = () => panel.current?.hidePopover();
+  return (
+    <div className="task-card-token" onMouseEnter={show} onMouseLeave={hide}>
+      <button
+        ref={trigger}
+        type="button"
+        className="task-card-token-button"
+        style={{ anchorName: anchor }}
+        aria-describedby={id}
+        onFocus={show}
+        onBlur={hide}
+        onClick={show}
+        onKeyDown={(event) => {
+          if (
+            event.key === 'Escape' &&
+            panel.current?.matches(':popover-open')
+          ) {
+            event.stopPropagation();
+            hide();
+          }
+        }}
+      >
+        token详情
+      </button>
+      <dl
+        id={id}
+        ref={panel}
+        role="tooltip"
+        popover="manual"
+        className="task-card-token-panel"
+        style={{ positionAnchor: anchor }}
+      >
+        <div className="task-card-image-usage">
+          <dt>图片分析</dt>
+          <dd>{tokenFormula(imageTotal, imageBreakdown)}</dd>
+        </div>
+        {imageActivities.map((activity, index) => (
+          <TokenStepRows
+            key={activity.id}
+            steps={activity.tokenSteps}
+            prefix={imageActivities.length > 1 ? `活动 ${index + 1} · ` : ''}
+          />
+        ))}
+        {[...batches.values()].map((usage) => (
+          <div className="task-card-token-batch" key={usage.batchId}>
+            <div className="task-card-image-usage">
+              <dt>
+                任务关联
+                {usage.activityCount > 1
+                  ? `（${String(usage.activityCount)} 条共用）`
+                  : ''}
+              </dt>
+              <dd>
+                {tokenFormula(usage.tokenCount, associationBreakdown(usage))}
+              </dd>
+            </div>
+            <TokenStepRows steps={usage.tokenSteps} finalLabel="生成关联结果" />
+          </div>
+        ))}
+        {association.some((usage) => usage == null) && (
+          <div>
+            <dt>任务关联</dt>
+            <dd>
+              {association.some((usage) => usage === null)
+                ? '未记录'
+                : '待关联'}
+            </dd>
+          </div>
+        )}
+      </dl>
+    </div>
+  );
+}
+
 export function TaskTimeline({
   view,
   activities,
@@ -139,8 +312,24 @@ export function TaskTimeline({
       counts.every((count) => count != null)
         ? counts.reduce((total, count) => total + count, 0)
         : null;
-    const hasTokenCount =
-      totalTokens !== null && Number.isSafeInteger(totalTokens);
+    const imageTotal = Number.isSafeInteger(totalTokens) ? totalTokens : null;
+    const imageBreakdown =
+      imageTotal === null
+        ? null
+        : recordActivities.reduce<TimelineActivity['tokenBreakdown']>(
+            (sum, { tokenCount, tokenBreakdown }) =>
+              sum &&
+              tokenBreakdown &&
+              tokenBreakdown.inputTokens + tokenBreakdown.outputTokens ===
+                tokenCount
+                ? {
+                    inputTokens: sum.inputTokens + tokenBreakdown.inputTokens,
+                    outputTokens:
+                      sum.outputTokens + tokenBreakdown.outputTokens,
+                  }
+                : null,
+            { inputTokens: 0, outputTokens: 0 },
+          );
     const originalId = multiple ? segment.activityIds[0] : undefined;
     const body = (
       <>
@@ -199,23 +388,28 @@ export function TaskTimeline({
               : investmentLabel(segment.estimateSeconds, segment.partial)}
           </span>
         </span>
-        {((onImage && originalId) || hasTokenCount) && (
-          <div className="task-card-footer">
-            {onImage && originalId && (
-              <button
-                type="button"
-                className="text-button original-record-link"
-                onClick={() => onImage(originalId)}
-              >
-                查看原观察与截图
-              </button>
-            )}
-            {hasTokenCount && (
-              <span className="task-card-tokens">{`token:${totalTokens.toString()}`}</span>
-            )}
-          </div>
-        )}
       </>
+    );
+    const footer = (
+      <div className="task-card-footer">
+        {onImage && originalId && (
+          <button
+            type="button"
+            className="text-button original-record-link"
+            onClick={() => onImage(originalId)}
+          >
+            查看原观察与截图
+          </button>
+        )}
+        <TokenDetails
+          imageTotal={imageTotal}
+          imageBreakdown={imageBreakdown}
+          imageActivities={recordActivities}
+          association={segment.activityIds.map(
+            (id) => view.associationUsage?.[id],
+          )}
+        />
+      </div>
     );
     const className = `task-segment ${multiple ? 'multi-task-card' : ''} ${related ? 'related' : ''} ${nested ? 'task-group-child' : ''}`;
     if (multiple) {
@@ -228,21 +422,28 @@ export function TaskTimeline({
           style={{ borderLeftColor: taskAccent(null) }}
         >
           {body}
+          {footer}
         </article>
       );
     }
     return (
-      <button
+      <article
         key={key}
         className={className}
         style={{ borderLeftColor: taskAccent(segment.taskId) }}
-        data-testid="activity-card"
-        data-segment-id={segment.segmentId}
-        aria-pressed={selected === segment.segmentId}
-        onClick={() => onSelect(segment.segmentId)}
       >
-        {body}
-      </button>
+        <button
+          type="button"
+          className="task-card-select"
+          data-testid="activity-card"
+          data-segment-id={segment.segmentId}
+          aria-pressed={selected === segment.segmentId}
+          onClick={() => onSelect(segment.segmentId)}
+        >
+          {body}
+        </button>
+        {footer}
+      </article>
     );
   };
   return (

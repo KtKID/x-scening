@@ -173,7 +173,7 @@ PYTHONPATH=src .venv/bin/python -B -m scening.screenshot_backfill --day 2026-10-
 
 ### KMH 配置与模型设置
 
-`kmh_interpreter.py` 通过 KMH 单次调用分析图片和生成总结。桌面使用应用内的运行快照与 Node，命令行默认使用 `kmhLauncher`。内置 `scening` 和 `x-scening` 配置按实际启动器旁的 `manifest.json` 选择入口与工具 ID，旧快照用 `scening` / `scene-observer`，新快照用 `x-scening` / `x-scening`。默认模型为 `minimax-cn / MiniMax-M3 / high`，可在设置页选择。图片通过 `read_image` 读取，JSON 通过 `read` 读取。
+`kmh_interpreter.py` 通过 KMH 单次调用分析图片和生成总结。桌面使用应用内的运行快照与 Node，命令行默认使用 `kmhLauncher`。内置 `scening` 和 `x-scening` 配置按实际启动器旁的 `manifest.json` 选择入口与工具 ID，旧快照用 `scening` / `scene-observer`，新快照用 `x-scening` / `x-scening`。默认模型为 `minimax-cn / MiniMax-M3 / high`，可在设置页选择。内置快照声明 `directImageInput` 时，KMH 从 `inputFile` 加载图片并随首个模型请求发送。旧运行时通过 `read_image` 读取图片，总结通过 `read` 读取 JSON。
 
 | 配置来源 | 本项目使用的内容 |
 | --- | --- |
@@ -196,7 +196,7 @@ Ollama 显示为“Ollama”，默认地址为 `http://127.0.0.1:11434/v1`。启
 
 每次调用使用`node <kmh-repo>/scripts/kmh.mjs dsh --profile x-scening --patch <本轮配置> <任务文本>`，工作目录为本项目根，环境指定KMH_HOME。解释器在独占临时目录自动生成本轮配置，analysis提供mode、inputFile和全新resultFile，summary提供mode和inputFile；用户维护observer.yaml中的profile即可。
 
-先完整保存原始JPEG并凑齐三帧，再发布拼图；模型使用read_image看图，submit_observation提交visible_activity、inferred_intent、stage_and_evidence、app_tags及task_types。分析以退出0和合法结果文件成功，stdout允许为空。完整结果进入活动observation，analysis同时生成“可见事实 / 推测 / 完成状态证据”三段供卡片显示。总结用read读取窗口JSON，以退出0及非空stdout成功。进程回收后清理临时配置和结果，正式图片、记录和KMH会话沿用原归属。
+先完整保存原始JPEG并凑齐三帧，再发布拼图。内置 KMH 在首个请求附上拼图与采集信息，模型用 submit_observation 提交 visible_activity、inferred_intent、stage_and_evidence、app_tags及task_types。分析以退出0和合法结果文件成功，stdout允许为空。完整结果进入活动observation，analysis同时生成“可见事实 / 推测 / 完成状态证据”三段供卡片显示。总结用read读取窗口JSON，以退出0及非空stdout成功。进程回收后清理临时配置和结果，正式图片、记录和KMH会话沿用原归属。
 
 模型逐张子图识别应用的提示和工具参数继续保留，`app_tags`仍按原协议接收并保存在`observation.app_tags`，用于原始结果留存。2026-10-29用户明确应用身份统一由Python取得，卡片、详情、筛选、统计和周期总结使用系统采集的逐帧app，模型软件标签的值在这些业务路径中忽略。旧记录缺少frames时沿用采集端顶层app；逐帧缺项显示“未知应用”。
 

@@ -11,7 +11,7 @@ import time
 from typing import NamedTuple, Optional
 import yaml
 from pydantic import TypeAdapter, ValidationError
-from scening.activity_memory import AnalyzedObservation, TokenCount
+from scening.activity_memory import AnalyzedObservation, TokenBreakdown, TokenCount, TokenStep
 from scening.observation_generated import ObservationResult
 from scening.observer_config import load_config
 from scening.runtime_control import AnalysisCancelled
@@ -19,25 +19,28 @@ from scening.runtime_control import AnalysisCancelled
 PROJECT_ROOT=Path(__file__).resolve().parents[2]
 _SCENING_TOOL_IDS = {'scening': 'scene-observer', 'x-scening': 'x-scening'}
 _TOKEN_COUNT = TypeAdapter(TokenCount)
+_TOKEN_STEPS = TypeAdapter(list[TokenStep])
 # 仅向界面展示已知诊断码；原始stderr继续由KMH日志保管，避免携带凭据或授权链接。
-# 末两项为x-scening读取失败的稳定文案：模型读到本轮inputFile之外的路径（范围拒绝）或不存在的文件（ENOENT）。
+# 保留新旧运行时读取失败的稳定诊断。
 DIAGNOSTIC_TAIL_BYTES=4096
 KNOWN_DIAGNOSTICS=('MISSING_CREDENTIAL','INVALID_CREDENTIAL','ZCODE_CLI_MISSING','ZCODE_LOGIN_REQUIRED','ZCODE_CREDENTIAL_READ_FAILED',
                    'ZCODE_CREDENTIAL_INVALID','ZCODE_CONFIG_PATH_INVALID','ZCODE_TURN_FAILED',
                    'ZCODE_MODEL_REGISTRATION_FAILED','ZCODE_MODEL_CONNECTION_FAILED','ZCODE_PROBE_TIMEOUT',
-                   '读取范围限于本轮 inputFile','ENOENT')
+                   'OBSERVATION_INPUT_IMAGE_MISSING','FS_NOT_FOUND','FS_NOT_REGULAR_FILE',
+                   '本轮拼图的图片格式无效','读取范围限于本轮 inputFile','ENOENT')
 
 
 class KMHRuntime(NamedTuple):
     launcher: Path
     profile: str
     tool_id: Optional[str]
+    direct_image: bool = False
 
 
 def resolve_kmh_runtime(config):
     """只读定位本次启动器，并用其快照清单选择对应的入口和工具配置 ID。
 
-    内置组合优先使用桌面传入的启动器。清单缺失或格式不识别时沿用配置，
+    内置组合优先使用桌面传入的启动器，由匹配的清单声明是否直传图片。清单缺失时沿用配置，
     自定义 profile 按显式启动器和名称运行。本函数不修改配置或运行快照。
     """
     profile = config.kmhProfile
@@ -48,10 +51,53 @@ def resolve_kmh_runtime(config):
         manifest = json.loads(launcher.with_name('manifest.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         manifest = None
+    direct_image = False
     if isinstance(manifest, dict):
         profile = next((name for name in _SCENING_TOOL_IDS
                         if manifest.get('profile') == f'@kmh/profile-{name}'), profile)
-    return KMHRuntime(launcher, profile, _SCENING_TOOL_IDS[profile])
+        direct_image = (manifest.get('profile') == '@kmh/profile-x-scening'
+                        and manifest.get('directImageInput') is True)
+    return KMHRuntime(launcher, profile, _SCENING_TOOL_IDS[profile], direct_image)
+
+
+def token_usage_patch(runtime, result_file, *, breakdown_file=None, steps_file=None):
+    """为支持用量的内置运行时提供本轮独占结果路径。"""
+    plugin = runtime.launcher.with_name('kmh-token-usage.mjs')
+    if runtime.profile != 'x-scening' or not plugin.is_file():
+        return []
+    config = {'resultFile': str(result_file)}
+    if breakdown_file is not None:
+        config['breakdownFile'] = str(breakdown_file)
+    if steps_file is not None:
+        config['stepsFile'] = str(steps_file)
+    return [{'insert': [{'id': 'x-scening-token-usage', 'name': str(plugin.resolve()),
+                         'config': config}]}]
+
+
+def read_token_count(result_file):
+    """读取模型报告的本轮总量；缺少或无效用量由调用方继续处理成功正文。"""
+    try:
+        return _TOKEN_COUNT.validate_json(result_file.read_bytes())
+    except (OSError, ValidationError):
+        return None
+
+
+def read_token_breakdown(result_file, total):
+    """只在输入与输出都有效且相加等于总量时读取分项。"""
+    try:
+        split = TokenBreakdown.model_validate_json(result_file.read_bytes())
+    except (OSError, ValidationError):
+        return None
+    return split if split.inputTokens + split.outputTokens == total else None
+
+
+def read_token_steps(result_file, total):
+    """读取逐请求用量，独立结果缺失或与原总量不一致时沿用汇总。"""
+    try:
+        steps = _TOKEN_STEPS.validate_json(result_file.read_bytes())
+    except (OSError, ValidationError):
+        return None
+    return steps if steps and sum(step.totalTokens for step in steps) == total else None
 
 
 class KMHCallError(RuntimeError):
@@ -181,7 +227,7 @@ class KMHInterpreter:
         成功、失败、超时和用户取消共用整组回收；取消后部分输出按取消结束。
         正常段后续调用可复用解释器，关闭的分析段由新解释器承接。
         """
-        launcher,profile,tool_id=self.runtime
+        launcher,profile,tool_id=self.runtime[:3]
         bundled=tool_id is not None
         node=(os.environ.get('SCENING_KMH_NODE') if bundled else None) or shutil.which('node')
         if self.command is None and (node is None or not launcher.is_file()):
@@ -275,7 +321,9 @@ class KMHInterpreter:
                 metadata=json.dumps(frames or [],ensure_ascii=False)
                 task_type_candidates=tuple(self.config.taskTypes)
                 task_types=json.dumps(task_type_candidates,ensure_ascii=False)
-                task=(f'使用read_image读取本轮图片{input_file}，按拼图编号从上到下观察。'
+                image_instruction = ('查看本消息附带的拼图' if self.runtime.direct_image
+                                     else f'使用read_image读取本轮图片{input_file}')
+                task=(f'{image_instruction}，按拼图编号从上到下观察。'
                       f'采集端逐帧元信息JSON：{metadata}。时间和屏幕以元信息为准，应用名仅作为参考线索。'
                       f'gapSeconds为相邻采集间隔，间隔内操作保持未确认。'
                       f'任务整体完成判断已停用。visible_activity描述主要活动，stage_and_evidence仅描述画面中的可见操作与变化。'
@@ -298,10 +346,11 @@ class KMHInterpreter:
             patch_file=directory/'run.yaml'
             entries=[{'id':self.runtime.tool_id,'config':settings}]
             usage_file=directory/'token-count.json'
-            usage_plugin=self.runtime.launcher.with_name('kmh-token-usage.mjs')
-            if mode=='analysis' and self.runtime.profile=='x-scening' and usage_plugin.is_file():
-                entries.append({'insert':[{'id':'x-scening-token-usage','name':str(usage_plugin.resolve()),
-                                           'config':{'resultFile':str(usage_file)}}]})
+            breakdown_file=directory/'token-breakdown.json'
+            steps_file=directory/'token-steps.json'
+            if mode=='analysis':
+                entries.extend(token_usage_patch(self.runtime, usage_file, breakdown_file=breakdown_file,
+                                                 steps_file=steps_file))
             patch_file.write_text(yaml.safe_dump(entries,allow_unicode=True),encoding='utf-8')
             text=self.run(task,patch_path=patch_file,require_text=mode=='summary')
             if self.cancelled.is_set():
@@ -314,11 +363,12 @@ class KMHInterpreter:
                 raise RuntimeError('KMH观察结果缺失或格式无效') from error
             if any(value not in task_type_candidates for value in observation.task_types):
                 raise RuntimeError('KMH观察结果的task_types包含本轮候选以外的类型')
-            try:
-                count=_TOKEN_COUNT.validate_json(usage_file.read_bytes())
-            except (OSError, ValidationError):
+            count=read_token_count(usage_file)
+            if count is None:
                 return observation
-            return AnalyzedObservation(**observation.model_dump(), tokenCount=count)
+            return AnalyzedObservation(**observation.model_dump(), tokenCount=count,
+                                       tokenBreakdown=read_token_breakdown(breakdown_file, count),
+                                       tokenSteps=read_token_steps(steps_file, count))
 
     def analyze(self,mini,frames=None):
         """只读理解完整提交的拼图，返回专用工具结果或兼容profile正文。

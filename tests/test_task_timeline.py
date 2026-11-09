@@ -33,6 +33,68 @@ class TaskTests(unittest.TestCase):
         model=Model(proposal or self.proposal());self.api.organize_day(self.config,DAY,interpreter=model);return model
     def view(self):return self.api.project_day(self.config,DAY)
 
+    def test_association_usage_follows_each_committed_batch(self):
+        """同批活动共享整批用量，重关联后仅更新参与活动的本轮用量。"""
+        import os
+        import subprocess
+        import sys
+        from unittest.mock import patch
+        import yaml
+
+        self.rows.append(row('10:00', '10:01', '继续排查登录'))
+        self.save()
+        launcher = self.home.resolve() / 'kmh.mjs'
+        launcher.with_name('kmh-token-usage.mjs').touch()
+        self.config = self.config.with_overrides(kmhLauncher=launcher)
+
+        class UsageModel:
+            def __init__(self, proposal, total):
+                self.proposal, self.total = proposal, total
+
+            def run(self, task, patch_path=None):
+                for entry in yaml.safe_load(patch_path.read_text()):
+                    for plugin in entry.get('insert', []):
+                        config = plugin['config']
+                        Path(config['resultFile']).write_text(str(self.total))
+                        Path(config['stepsFile']).write_text(json.dumps([{
+                            'kind': 'request', 'tool': 'read', 'totalTokens': self.total,
+                            'breakdown': {'inputTokens': self.total, 'outputTokens': 0},
+                        }]))
+                return json.dumps(self.proposal, ensure_ascii=False)
+
+        with patch.dict(os.environ, {'SCENING_KMH_LAUNCHER': str(launcher)}):
+            self.api.organize_day(self.config, DAY, interpreter=UsageModel(self.proposal(), 10000000))
+            first_view = self.view()
+            first, second = [r['id'] for r in self.api.read_activities(self.home, DAY)[0]]
+            original = first_view.associationUsage[first]
+            self.assertEqual(original, first_view.associationUsage[second])
+            self.assertEqual((original.tokenCount, original.activityCount), (10000000, 2))
+            self.assertEqual(original.tokenSteps[0].breakdown.inputTokens, 10000000)
+
+            self.rows[1]['analysis'] = '再次验证登录'
+            self.save()
+            self.assertNotIn(second, self.view().associationUsage)
+            followup = dict(tasks=[], assignments=[dict(activityId=second, taskKey=first_view.tasks[0].taskId)], progress=[])
+            self.api.organize_day(self.config, DAY, interpreter=UsageModel(followup, 0))
+            current = self.view().associationUsage
+            self.assertEqual(current[first], original)
+            self.assertEqual((current[second].tokenCount, current[second].activityCount), (0, 1))
+            self.assertNotEqual(current[first].batchId, current[second].batchId)
+
+        config_file = self.home / 'fixture.json'
+        config_file.write_text(self.config.with_overrides(home=self.home.resolve()).model_dump_json())
+        command = [sys.executable, '-m', 'scening.task_timeline', 'project', '--day', DAY,
+                   '--config', str(config_file)]
+        original_reply = json.loads(subprocess.check_output(command))
+        extended_reply = json.loads(subprocess.check_output(command + ['--include-association-usage']))
+        self.assertNotIn('associationUsage', original_reply['view'])
+        self.assertEqual(extended_reply['view']['associationUsage'][second]['tokenCount'], 0)
+        self.assertNotIn('tokenSteps', extended_reply['view']['associationUsage'][first])
+        detailed_reply = json.loads(subprocess.check_output(command + [
+            '--include-association-usage', '--include-token-steps',
+        ]))
+        self.assertEqual(detailed_reply['view']['associationUsage'][first]['tokenSteps'][0]['totalTokens'], 10000000)
+
     def test_task_name_prompt_and_ten_character_boundary(self):
         """模型收到复用名称与长度规则，十字符新任务可经真实提交保存。"""
         import yaml

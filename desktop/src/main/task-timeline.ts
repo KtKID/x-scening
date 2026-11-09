@@ -94,6 +94,8 @@ export class TaskTimelineService {
           this.configPath,
           '--day',
           day,
+          '--include-association-usage',
+          '--include-token-steps',
         ],
         {
           cwd: this.runtimeRoot,

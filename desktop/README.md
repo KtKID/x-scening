@@ -160,7 +160,7 @@ desktop/scripts/run.sh run package
 
 ### KMH 快照维护
 
-`vendor/kmh-runtime/runtime.tar.gz` 包含插件、生产依赖、供应商目录和独立 Node，适用 macOS Apple Silicon。普通构建校验 [snapshot.json](../vendor/kmh-runtime/snapshot.json) 的 SHA-256 后解包至 `desktop/.cache/kmh-runtime`，再放入应用资源。快照的 `manifest.json` 记录依赖版本，第三方许可证随各包保留。
+`vendor/kmh-runtime/runtime.tar.gz` 包含插件、生产依赖、供应商目录和独立 Node，适用 macOS Apple Silicon。普通构建校验 [snapshot.json](../vendor/kmh-runtime/snapshot.json) 的 SHA-256 后解包至 `desktop/.cache/kmh-runtime`，对锁定的插件应用 [直传拼图补丁](scripts/kmh-direct-image.patch)，再放入应用资源。运行时 `manifest.json` 记录依赖版本和 `directImageInput` 能力，第三方许可证随各包保留。同步上游插件版本时一并核对补丁。
 
 重建需要插件仓库的读取权限、已完成安装和构建的 Kongming 工作区，以及可独立运行的 Node 24.9+。在项目根执行：
 

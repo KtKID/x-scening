@@ -1,6 +1,7 @@
 """任务时间线的唯一协议；桌面契约由本模块生成。"""
 from typing import Literal,Optional,Union,Annotated
 from pydantic import BaseModel,ConfigDict,Field,model_validator,AliasChoices
+from scening.activity_memory import TokenCount,TokenStep
 
 # 用户确认的新任务命名字段上限；已保存Task保留历史长名称兼容。
 TASK_TITLE_MAX_CHARS = 10
@@ -23,12 +24,19 @@ class TaskLink(Protocol):
     action:str=''
     evidence:list[Evidence]=Field(default=[])
     legacy:bool=False
+class AssociationUsage(Protocol):
+    """一次成功提交的任务关联批次用量，供本批各活动共同引用。"""
+    batchId:str=Field(min_length=1)
+    tokenCount:TokenCount
+    tokenSteps:Optional[list[TokenStep]]=None
+    activityCount:int=Field(strict=True,ge=1)
 class Assignment(Protocol):
     activityId:str
     sourceSignature:str
     taskLinks:list[TaskLink]=Field(default=[])
     relationVersion:Union[Literal[1],Literal[2]]=2
     unassignedEvidence:list[Evidence]=Field(default=[])
+    associationBatchId:Optional[str]=None
 
     @model_validator(mode='before')
     @classmethod
@@ -60,6 +68,7 @@ class DayTasks(Protocol):
     tasks:list[Task]
     assignments:list[Assignment]
     progress:list[Progress]
+    associationBatches:dict[str,AssociationUsage]=Field(default_factory=dict)
 class ProposedTask(Protocol):
     key:str=Field(min_length=1)
     title:str=Field(min_length=1,max_length=TASK_TITLE_MAX_CHARS,description='新任务名采用“动作＋具体对象＋事项”，例如“修复拾绪的登录”；具体对象取自活动原文。已有任务沿用原任务名称与标识。')
@@ -171,6 +180,7 @@ class DayTaskView(Protocol):
     start:Optional[str]
     end:Optional[str]
     coveredUntil:Optional[str]
+    associationUsage:dict[str,Optional[AssociationUsage]]=Field(default_factory=dict)
 class TimelineReadReply(Protocol):
     day:str
     sourceRevision:str

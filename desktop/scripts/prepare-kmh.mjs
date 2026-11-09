@@ -42,6 +42,30 @@ async function copyRuntimeScripts() {
   ]);
 }
 
+// 在已固定的上游插件上依次装配应用能力。
+async function applyRuntimePluginPatches() {
+  const manifestPath = path.join(output, 'manifest.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const plugin = await realpath(
+    path.join(output, 'node_modules/@kmh/x-scening'),
+  );
+  for (const [capability, patch] of [
+    ['directImageInput', 'kmh-direct-image.patch'],
+  ]) {
+    if (manifest[capability] === true) continue;
+    execFileSync(
+      'git',
+      ['apply', '--include=lib/*', path.join(desktop, 'scripts', patch)],
+      {
+        cwd: plugin,
+        env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(plugin) },
+      },
+    );
+    manifest[capability] = true;
+  }
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+}
+
 if (!process.argv.includes('--sync')) {
   const info = JSON.parse(await readFile(snapshotInfo, 'utf8'));
   const archive = await readFile(snapshotArchive);
@@ -68,6 +92,7 @@ if (!process.argv.includes('--sync')) {
   );
   await sanitizeRuntimeTree(output);
   await copyRuntimeScripts();
+  await applyRuntimePluginPatches();
   if (repack) {
     await createRuntimeArchive(output, snapshotArchive);
     const cleaned = await readFile(snapshotArchive);
@@ -387,6 +412,7 @@ console.log(
 );
 await mkdir(snapshotDirectory, { recursive: true });
 await sanitizeRuntimeTree(output);
+await applyRuntimePluginPatches();
 await createRuntimeArchive(output, snapshotArchive);
 const archive = await readFile(snapshotArchive);
 await writeFile(
