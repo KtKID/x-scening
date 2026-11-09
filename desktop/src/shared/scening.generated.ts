@@ -172,6 +172,10 @@ export const ActivityEventSchema = z.looseObject({
     .union([ObservationResultSchema, z.null()])
     .optional()
     .default(null),
+  tokenCount: z
+    .union([z.number().int().min(0).max(9007199254740991), z.null()])
+    .optional()
+    .default(null),
   source: z.literal('screen').optional().default('screen'),
   screenshot: z.string(),
   mini: z.string(),

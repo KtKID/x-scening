@@ -59,6 +59,12 @@ if config['mode']=='summary':
  raise SystemExit(0)
 data='''+repr(RESULT)+'''
 if case=='missing': raise SystemExit(0)
+if case=='usage':
+ for entry in yaml.safe_load(patch.read_text())[1:]:
+  if 'insert' in entry:
+   usage=entry['insert'][0]['config']['resultFile']
+   pathlib.Path(usage).write_text('10000000')
+
 if case=='version': data['schema_version']=2
 if case=='blank': data['visible_activity']='   '
 if case=='type': data['visible_activity']=42
@@ -130,7 +136,12 @@ raise SystemExit(7 if case=='failure' else 0)
 
     def test_pipeline_preserves_observation_and_compatible_display_text(self):
         """真实三帧批次保存完整工具结果及现有卡片文字，保留三张原图证据。"""
-        pipeline=ActivityPipeline(self.home,self.interpreter(),config=self.config)
+        runtime_plugin=self.home/'kmh-token-usage.mjs'
+        runtime_plugin.touch()
+        self.config=self.config.with_overrides(kmhLauncher=self.home/'kmh.mjs')
+        with patch.dict('os.environ', {'SCENING_KMH_LAUNCHER': str(self.config.kmhLauncher)}):
+            engine=self.interpreter('usage')
+        pipeline=ActivityPipeline(self.home,engine,config=self.config)
         at=datetime(2026,10,28,20,9,tzinfo=timezone(timedelta(hours=8)))
         store=FrameStore(self.config.screenshotDir,self.config.scening.jpegQuality)
         self.addCleanup(store.close)
@@ -143,6 +154,7 @@ raise SystemExit(7 if case=='failure' else 0)
         row=json.loads((self.home/'records/2026-10-28.json').read_text())[0]
         self.assertIn('observation',row)
         self.assertEqual(row['observation'],RESULT)
+        self.assertEqual(row['tokenCount'],10000000)
         self.assertIn('可见事实：'+RESULT['visible_activity'],row['analysis'])
         self.assertIn(RESULT['inferred_intent'],row['analysis'])
         self.assertIn('观察到的变化：'+RESULT['stage_and_evidence'],row['analysis'])

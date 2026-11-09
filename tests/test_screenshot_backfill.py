@@ -8,7 +8,7 @@ import threading
 import unittest
 
 from PIL import Image
-from scening.observation_generated import ObservationResult
+from scening.activity_memory import AnalyzedObservation
 from scening.observer_config import load_config
 from scening.task_store import read_activities
 
@@ -26,7 +26,7 @@ class Model:
         self.frames.append(frames)
         if self.callback:
             self.callback(self.calls)
-        return ObservationResult(schema_version=1, visible_activity='编辑设计文章',
+        return AnalyzedObservation(tokenCount=self.calls, schema_version=1, visible_activity='编辑设计文章',
                                  inferred_intent='推测在调整措辞', stage_and_evidence='正文文字变化',
                                  app_tags=['Chrome'], task_types=['工作'])
 
@@ -62,6 +62,8 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(result['processed'], 5);self.assertEqual(result['remaining'], 0)
         rows, issues = read_activities(self.home, DAY)
         self.assertFalse(issues);self.assertEqual(sum(len(r['frames']) for r in rows), 5)
+        self.assertEqual([r['tokenCount'] for r in rows], [1, 2])
+        self.assertTrue(all('tokenCount' not in r['observation'] for r in rows))
         self.assertEqual([p.read_bytes() for p in paths], before)
         again = Model();self.assertEqual(self.run_backfill(again)['processed'], 0)
         self.assertEqual(again.calls, 0)

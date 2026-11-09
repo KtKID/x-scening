@@ -2706,6 +2706,26 @@ button:disabled {
 .original-record-link {
   margin-top: 12px;
 }
+.task-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+.task-card-footer > .original-record-link {
+  margin-top: 0;
+}
+.task-card-tokens {
+  margin-inline-start: auto;
+  min-inline-size: min(100%, 14ch);
+  max-inline-size: 100%;
+  color: #77796d;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 .evidence-images,
 .frame-picker {
   display: flex;

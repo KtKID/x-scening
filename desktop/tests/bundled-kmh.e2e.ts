@@ -55,7 +55,16 @@ export function apply(ctx,config){
     { type: 'block-end', index: 0, block: { type: 'text', text: value } },
     { type: 'finish', reason: { kind: 'stop' } },
   ];
-  const tool = (name: string, args: unknown) => [
+  const tool = (
+    name: string,
+    args: unknown,
+    usage?: {
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens?: number;
+      totalTokens?: number;
+    },
+  ) => [
     { type: 'block-start', index: 0, blockType: 'tool-call' },
     {
       type: 'tool-call-delta',
@@ -74,6 +83,7 @@ export function apply(ctx,config){
         arguments: JSON.stringify(args),
       },
     },
+    ...(usage ? [{ type: 'usage', usage }] : []),
     { type: 'finish', reason: { kind: 'tool-calls' } },
   ];
   const invoke = (args: string[]) =>
@@ -131,6 +141,7 @@ export function apply(ctx,config){
     imageFile,
   ]);
   const resultFile = path.join(directory, 'result.json');
+  const usageFile = path.join(directory, 'token-count.json');
   await writeFile(
     patch,
     JSON.stringify([
@@ -145,18 +156,39 @@ export function apply(ctx,config){
       {
         insert: [
           {
+            id: 'x-scening-token-usage',
+            name: path.join(runtime, 'kmh-token-usage.mjs'),
+            config: { resultFile: usageFile },
+          },
+          {
             id: 'mock',
             name: plugin,
             config: {
               script: [
-                tool('read_image', { file_path: imageFile }),
-                tool('submit_observation', {
-                  visible_activity: '蓝色测试画面',
-                  inferred_intent: '推测在验证',
-                  stage_and_evidence: '可见蓝色画面',
-                  app_tags: ['fixture'],
-                  task_types: [],
-                }),
+                tool(
+                  'read_image',
+                  { file_path: imageFile },
+                  {
+                    inputTokens: 4000000,
+                    outputTokens: 50,
+                    totalTokens: 4000050,
+                  },
+                ),
+                tool(
+                  'submit_observation',
+                  {
+                    visible_activity: '蓝色测试画面',
+                    inferred_intent: '推测在验证',
+                    stage_and_evidence: '可见蓝色画面',
+                    app_tags: ['fixture'],
+                    task_types: [],
+                  },
+                  {
+                    inputTokens: 5000000,
+                    outputTokens: 50,
+                    cacheReadTokens: 999900,
+                  },
+                ),
               ],
             },
           },
@@ -167,6 +199,7 @@ export function apply(ctx,config){
   await invoke(['--patch', patch, 'inspect image']);
   const observation: unknown = JSON.parse(await readFile(resultFile, 'utf8'));
   assert.match(JSON.stringify(observation), /蓝色测试画面/);
+  assert.equal(await readFile(usageFile, 'utf8'), '10000000');
   checks.push(
     '真实read_image与submit_observation提交结构化结果，原生图片与附件依赖可用。',
   );

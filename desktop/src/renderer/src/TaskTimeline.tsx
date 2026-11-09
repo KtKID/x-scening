@@ -132,6 +132,16 @@ export function TaskTimeline({
     const apps = [
       ...new Set(recordActivities.flatMap(capturedApplicationNames)),
     ];
+    const counts = recordActivities.map((activity) => activity.tokenCount);
+    const totalTokens =
+      counts.length > 0 &&
+      counts.length === segment.activityIds.length &&
+      counts.every((count) => count != null)
+        ? counts.reduce((total, count) => total + count, 0)
+        : null;
+    const hasTokenCount =
+      totalTokens !== null && Number.isSafeInteger(totalTokens);
+    const originalId = multiple ? segment.activityIds[0] : undefined;
     const body = (
       <>
         <div className="task-segment-meta task-segment-header">
@@ -189,11 +199,26 @@ export function TaskTimeline({
               : investmentLabel(segment.estimateSeconds, segment.partial)}
           </span>
         </span>
+        {((onImage && originalId) || hasTokenCount) && (
+          <div className="task-card-footer">
+            {onImage && originalId && (
+              <button
+                type="button"
+                className="text-button original-record-link"
+                onClick={() => onImage(originalId)}
+              >
+                查看原观察与截图
+              </button>
+            )}
+            {hasTokenCount && (
+              <span className="task-card-tokens">{`token:${totalTokens.toString()}`}</span>
+            )}
+          </div>
+        )}
       </>
     );
     const className = `task-segment ${multiple ? 'multi-task-card' : ''} ${related ? 'related' : ''} ${nested ? 'task-group-child' : ''}`;
     if (multiple) {
-      const originalId = segment.activityIds[0];
       return (
         <article
           key={key}
@@ -203,15 +228,6 @@ export function TaskTimeline({
           style={{ borderLeftColor: taskAccent(null) }}
         >
           {body}
-          {onImage && originalId && (
-            <button
-              type="button"
-              className="text-button original-record-link"
-              onClick={() => onImage(originalId)}
-            >
-              查看原观察与截图
-            </button>
-          )}
         </article>
       );
     }

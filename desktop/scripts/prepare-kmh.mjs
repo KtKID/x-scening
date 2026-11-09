@@ -28,6 +28,20 @@ const snapshotDirectory = path.join(root, 'vendor/kmh-runtime');
 const snapshotArchive = path.join(snapshotDirectory, 'runtime.tar.gz');
 const snapshotInfo = path.join(snapshotDirectory, 'snapshot.json');
 const repack = process.argv.includes('--repack');
+
+async function copyRuntimeScripts() {
+  await Promise.all([
+    cp(
+      path.join(desktop, 'scripts/kmh-launcher.mjs'),
+      path.join(output, 'kmh.mjs'),
+    ),
+    cp(
+      path.join(desktop, 'scripts/kmh-token-usage.mjs'),
+      path.join(output, 'kmh-token-usage.mjs'),
+    ),
+  ]);
+}
+
 if (!process.argv.includes('--sync')) {
   const info = JSON.parse(await readFile(snapshotInfo, 'utf8'));
   const archive = await readFile(snapshotArchive);
@@ -53,10 +67,7 @@ if (!process.argv.includes('--sync')) {
     { env: { ...process.env, COPYFILE_DISABLE: '1' } },
   );
   await sanitizeRuntimeTree(output);
-  await cp(
-    path.join(desktop, 'scripts/kmh-launcher.mjs'),
-    path.join(output, 'kmh.mjs'),
-  );
+  await copyRuntimeScripts();
   if (repack) {
     await createRuntimeArchive(output, snapshotArchive);
     const cleaned = await readFile(snapshotArchive);
@@ -353,10 +364,7 @@ await cp(
   nodeBinary,
   path.join(output, process.platform === 'win32' ? 'node.exe' : 'node'),
 );
-await cp(
-  path.join(desktop, 'scripts/kmh-launcher.mjs'),
-  path.join(output, 'kmh.mjs'),
-);
+await copyRuntimeScripts();
 await writeFile(
   path.join(output, 'manifest.json'),
   JSON.stringify(

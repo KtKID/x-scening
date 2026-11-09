@@ -4,9 +4,25 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import tempfile
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
 from scening.observation_generated import ObservationResult
+
+TokenCount = Annotated[int, Field(strict=True, ge=0, le=2**53-1)]
+
+
+class AnalyzedObservation(ObservationResult):
+    """携带运行时报告的用量，序列化观察工具结果时仅保留工具原有字段。"""
+    tokenCount: TokenCount = Field(exclude=True)
+
+
+def observation_fields(result: ObservationResult):
+    """生成同次保存的结构化观察和可选活动用量，保持工具结果协议独立。"""
+    fields = {'observation': result.model_dump(mode='json')}
+    if isinstance(result, AnalyzedObservation):
+        fields['tokenCount'] = result.tokenCount
+    return fields
+
 
 def observation_text(result: ObservationResult):
     """将专用工具结果投影为现有卡片正文；完整对象与正文由Memory同次保存。"""
@@ -59,6 +75,7 @@ class ActivityEvent(BaseModel):
     bundleId: Optional[str] = None
     analysis: str = Field(min_length=1)
     observation: Optional[ObservationResult] = None
+    tokenCount: Optional[TokenCount] = None
     source: Literal['screen'] = 'screen'
     screenshot: str
     mini: str

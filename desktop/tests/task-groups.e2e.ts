@@ -21,6 +21,7 @@ const report =
 const evidence =
   process.env.GROUP_EVIDENCE ??
   path.join(root, 'tmp/task-card-grouping-20261101');
+const coverage = process.env.GROUP_COVERAGE;
 await mkdir(report, { recursive: true });
 await mkdir(evidence, { recursive: true });
 const temp = await mkdtemp(path.join(root, 'tmp/gg-'));
@@ -30,6 +31,12 @@ await mkdir(path.join(home, 'records'), { recursive: true });
 await mkdir(path.join(home, 'task-timeline'), { recursive: true });
 await symlink(path.join(root, '.venv'), path.join(temp, '.venv'));
 await symlink(path.join(root, 'src'), path.join(temp, 'src'));
+const runtime = path.join(temp, 'desktop/.cache/kmh-runtime');
+await mkdir(runtime, { recursive: true });
+await symlink(
+  path.join(desktop, '.cache/kmh-runtime/catalog.json'),
+  path.join(runtime, 'catalog.json'),
+);
 const data = [
   ['11:51:56', '13:50:46', '观看视频并查看工程会话列表', 'Chrome', 'mixed'],
   ['11:58:43', '11:59:15', '观看国际时政评论视频', 'Chrome', 'watch'],
@@ -43,6 +50,8 @@ const rows = data.map(([start, end, action, app, task]) => ({
   start: `${day}T${start ?? ''}+08:00`,
   end: `${day}T${end ?? ''}+08:00`,
   app,
+  ...(task === 'mixed' ? { tokenCount: 10000000 } : {}),
+  ...(app === 'Notes' ? { tokenCount: 0 } : {}),
   analysis: `【测试数据】${action ?? ''}`,
   screenshot: 'a.jpg',
   mini: 'a.jpg',
@@ -111,7 +120,9 @@ const app = await electron.launch({
       desktop,
       'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',
     ),
-  args: process.env.GROUP_PACKAGE_PATH ? [] : [desktop],
+  args: process.env.GROUP_PACKAGE_PATH
+    ? []
+    : [process.env.GROUP_APP_ENTRY ?? desktop],
   env: {
     ...process.env,
     OBSERVER_PROJECT_ROOT: temp,
@@ -124,6 +135,10 @@ try {
   const page = await app.firstWindow();
   page.setDefaultTimeout(15000);
   page.on('pageerror', (e) => errors.push(e.message));
+  if (coverage) {
+    await page.coverage.startJSCoverage({ resetOnNavigation: false });
+    await page.reload();
+  }
   const group = page.getByTestId('task-group');
   await group.waitFor();
   assert.equal(await group.count(), 1);
@@ -141,6 +156,60 @@ try {
     .getByTestId('activity-card')
     .filter({ hasText: '观看视频并查看工程会话列表' });
   assert.equal(await multi.count(), 1);
+  const usage = multi.getByText('token:10000000', { exact: true });
+  await usage.waitFor({ timeout: 3000 });
+  const evidenceLink = multi.getByRole('button', { name: '查看原观察与截图' });
+  for (const width of [1440, 780]) {
+    await page.setViewportSize({ width, height: 900 });
+    await multi.scrollIntoViewIfNeeded();
+    const card = await multi.boundingBox();
+    const label = await usage.boundingBox();
+    const link = await evidenceLink.boundingBox();
+    assert.ok(card && label && link);
+    const right = card.x + card.width - label.x - label.width;
+    const bottom = card.y + card.height - label.y - label.height;
+    assert.ok(right >= 16 && right <= 30 && bottom >= 12);
+    console.log(
+      `width=${String(width)} card=${String(card.width)} right=${String(right)} bottom=${String(bottom)}`,
+    );
+    assert.ok(
+      label.y >= link.y + link.height || label.x >= link.x + link.width,
+    );
+    assert.ok(
+      await usage.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const text = range.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return (
+          range.getClientRects().length === 1 &&
+          text.right <= box.right + 1 &&
+          Math.abs(text.left - box.left) < 1 &&
+          getComputedStyle(el).textAlign === 'left' &&
+          document.elementFromPoint(
+            text.left + 1,
+            text.top + text.height / 2,
+          ) === el &&
+          document.elementFromPoint(
+            text.right - 1,
+            text.top + text.height / 2,
+          ) === el
+        );
+      }),
+    );
+    await multi.screenshot({
+      path: path.join(evidence, `activity-token-${String(width)}.png`),
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await evidenceLink.click();
+  const closeDetails = page.getByRole('button', { name: '关闭详情' });
+  await closeDetails.click();
+  await page.getByText('token:0', { exact: true }).waitFor();
+  assert.equal(await group.getByText(/^token:/).count(), 0);
+  results.push(
+    '10000000在1440与780宽窗口完整左对齐，且保留边距与回看按钮；零用量和历史缺失各自显示。',
+  );
   assert.equal(await multi.locator('.task-link-tag').count(), 2);
   assert.equal(await multi.locator('.task-branches').count(), 0);
   assert.equal(
@@ -226,6 +295,12 @@ try {
       2,
     ),
   );
+  if (coverage) {
+    await writeFile(
+      coverage,
+      JSON.stringify(await page.coverage.stopJSCoverage()),
+    );
+  }
 } finally {
   await app.close();
   await rm(temp, { recursive: true, force: true });

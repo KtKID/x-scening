@@ -9,7 +9,7 @@ import tempfile
 import threading
 from uuid import uuid4
 
-from scening.activity_memory import ActivityMemory, EVENT_LIST, captured_app_names, observation_text
+from scening.activity_memory import ActivityMemory, EVENT_LIST, captured_app_names, observation_fields, observation_text
 from scening.analysis_batch import compose_batch, frame_metadata
 from scening.kmh_interpreter import KMHInterpreter
 from scening.observation_generated import ObservationResult
@@ -164,7 +164,7 @@ def backfill_day(config, day, *, interpreter=None, cancel_event=None, on_progres
                                   'mini': memory.image_reference(collage.mini),
                                   'frames': [f.evidence.model_dump(mode='json') for f in frames]}
                         if structured:
-                            record['observation'] = structured.model_dump(mode='json')
+                            record.update(observation_fields(structured))
                         memory.append(record)
                         result['processed'] += len(frames)
                         result['batches'] += 1

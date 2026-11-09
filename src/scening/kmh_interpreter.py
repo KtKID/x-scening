@@ -10,13 +10,15 @@ import threading
 import time
 from typing import NamedTuple, Optional
 import yaml
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
+from scening.activity_memory import AnalyzedObservation, TokenCount
 from scening.observation_generated import ObservationResult
 from scening.observer_config import load_config
 from scening.runtime_control import AnalysisCancelled
 
 PROJECT_ROOT=Path(__file__).resolve().parents[2]
 _SCENING_TOOL_IDS = {'scening': 'scene-observer', 'x-scening': 'x-scening'}
+_TOKEN_COUNT = TypeAdapter(TokenCount)
 # 仅向界面展示已知诊断码；原始stderr继续由KMH日志保管，避免携带凭据或授权链接。
 # 末两项为x-scening读取失败的稳定文案：模型读到本轮inputFile之外的路径（范围拒绝）或不存在的文件（ENOENT）。
 DIAGNOSTIC_TAIL_BYTES=4096
@@ -294,7 +296,13 @@ class KMHInterpreter:
                       f'结合gaps及窗口边界，继续分页时沿用此输入文件路径，'
                       f'输出不超过{self.config.summaryMaxChars}字的中文总结正文。')
             patch_file=directory/'run.yaml'
-            patch_file.write_text(yaml.safe_dump([{'id':self.runtime.tool_id,'config':settings}],allow_unicode=True),encoding='utf-8')
+            entries=[{'id':self.runtime.tool_id,'config':settings}]
+            usage_file=directory/'token-count.json'
+            usage_plugin=self.runtime.launcher.with_name('kmh-token-usage.mjs')
+            if mode=='analysis' and self.runtime.profile=='x-scening' and usage_plugin.is_file():
+                entries.append({'insert':[{'id':'x-scening-token-usage','name':str(usage_plugin.resolve()),
+                                           'config':{'resultFile':str(usage_file)}}]})
+            patch_file.write_text(yaml.safe_dump(entries,allow_unicode=True),encoding='utf-8')
             text=self.run(task,patch_path=patch_file,require_text=mode=='summary')
             if self.cancelled.is_set():
                 raise AnalysisCancelled('KMH任务已取消，原图保留')
@@ -306,7 +314,11 @@ class KMHInterpreter:
                 raise RuntimeError('KMH观察结果缺失或格式无效') from error
             if any(value not in task_type_candidates for value in observation.task_types):
                 raise RuntimeError('KMH观察结果的task_types包含本轮候选以外的类型')
-            return observation
+            try:
+                count=_TOKEN_COUNT.validate_json(usage_file.read_bytes())
+            except (OSError, ValidationError):
+                return observation
+            return AnalyzedObservation(**observation.model_dump(), tokenCount=count)
 
     def analyze(self,mini,frames=None):
         """只读理解完整提交的拼图，返回专用工具结果或兼容profile正文。

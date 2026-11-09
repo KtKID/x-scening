@@ -50,6 +50,8 @@ try {
     end: `${day}T${time === '10:20:11' ? '10:20:35' : time}+08:00`,
     app,
     analysis: `【测试数据】${analysis}`,
+    ...(time === '10:20:00' ? { tokenCount: 600 } : {}),
+    ...(time === '10:20:11' ? { tokenCount: 400 } : {}),
     screenshot: 'fixture.jpg',
     mini: 'fixture.jpg',
   }));
@@ -122,6 +124,7 @@ breaks = [dict(kind='point', at=f'{day}T10:20:20+08:00', runId='fixture', reason
     const chrome = page.getByRole('button', { name: 'Chrome', exact: true });
     const cards = page.getByTestId('activity-card');
     await page.getByRole('heading', { name: '今天推进的事情' }).waitFor();
+    await cards.getByText('token:1000', { exact: true }).waitFor();
     await cards.filter({ hasText: '浏览文件' }).waitFor();
     await chrome.click();
     assert.equal(await cards.count(), 1);

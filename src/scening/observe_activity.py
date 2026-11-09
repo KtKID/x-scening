@@ -18,7 +18,7 @@ import time
 from PIL import Image, ImageChops, ImageStat
 from scening import permissions
 from scening import runtime_logging
-from scening.activity_memory import ActivityFrame, ActivityMemory, ObservationResult, SummaryActivity, observation_text, captured_app_names
+from scening.activity_memory import ActivityFrame, ActivityMemory, ObservationResult, SummaryActivity, observation_fields, observation_text, captured_app_names
 from scening.app_identity import frontmost_application
 from scening.analysis_batch import BatchFrame, compose_batch, frame_metadata
 from scening.kmh_interpreter import KMHCallError, KMHInterpreter
@@ -167,7 +167,7 @@ class ActivityPipeline:
                     'analysis':analysis,'source':'screen','screenshot':self.memory.image_reference(collage.original),
                     'mini':self.memory.image_reference(collage.mini),'frames':[frame.evidence.model_dump(mode='json') for frame in batch]}
             if observation is not None:
-                record['observation']=observation.model_dump(mode='json')
+                record.update(observation_fields(observation))
             with self.commit():
                 self.anchor=self.memory.append(record)
                 self.baseline_mini=batch[-1].image.mini
