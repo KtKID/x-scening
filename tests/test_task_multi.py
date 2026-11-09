@@ -16,7 +16,7 @@ class MultiTaskTests(unittest.TestCase):
     def setUp(self):
         """每例独占home，三帧与完整文字都是可追溯的合成来源。"""
         temp=tempfile.TemporaryDirectory(prefix='multi-task-',dir='tmp');self.addCleanup(temp.cleanup)
-        self.home=Path(temp.name).resolve();self.config=load_config().with_overrides(home=self.home)
+        self.home=Path(temp.name).resolve();self.config=load_config(home=self.home,kmhLauncher=self.home/'kmh.mjs')
         (self.home/'records').mkdir()
         self.path=self.home/'records'/f'{DAY}.json'
         self.rows=[dict(start=f'{DAY}T09:00:00+08:00',end=f'{DAY}T09:03:00+08:00',app='Editor',

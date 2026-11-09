@@ -102,18 +102,31 @@ class ProposedBranchProgress(Protocol):
     kind:Literal['observed','ai_reported','inferred','unknown']
     evidenceIds:list[str]=Field(min_length=1)
 class ProposedTaskLink(Protocol):
-    taskKey:str=Field(min_length=1)
-    action:str=Field(min_length=1)
-    evidenceIds:list[str]=Field(min_length=1)
+    taskKey:str=Field(min_length=1,description='已有任务 ID 或本批新任务 key。')
+    action:str=Field(min_length=1,description='本条活动里针对这项任务实际做了什么。')
+    evidenceIds:list[str]=Field(min_length=1,description='本条活动中支持这项关联的证据编号。')
     progress:list[ProposedBranchProgress]=Field(default=[])
 class ProposedMultiAssignment(Protocol):
-    activityId:str
+    activityId:str=Field(description='从本批 activities 复制该条记录的 id。')
     taskLinks:list[ProposedTaskLink]
-    unassignedEvidenceIds:list[str]=Field(default=[])
-class MultiTaskProposal(Protocol):
+    unassignedEvidenceIds:list[str]=Field(default=[],description='本条活动中仍待归属的证据编号。')
+class TaskConnectArgs(Protocol):
+    newTasks:list[ProposedTask]=Field(default_factory=list,description='本轮新建任务。临时 key 在本批唯一，并由至少一个 taskLink 引用。')
+    assignments:list[ProposedMultiAssignment]
+
+    @classmethod
+    def parameters_for(cls, activity_ids):
+        """生成工具参数定义，要求覆盖当前批次的全部活动。"""
+        parameters=cls.model_json_schema()
+        assignments=parameters['properties']['assignments']
+        assignments.update(minItems=len(activity_ids),maxItems=len(activity_ids),
+                           description='为本批每条活动提交一项。待关联活动也要提交，taskLinks 填空数组。')
+        parameters['$defs'][ProposedMultiAssignment.__name__]['properties']['activityId']['enum']=activity_ids
+        return parameters
+
+class MultiTaskProposal(TaskConnectArgs):
     schemaVersion:Literal[2]
     newTasks:list[ProposedTask]=Field(validation_alias=AliasChoices('newTasks','tasks'),description='仅声明本轮新建任务，临时key须与已有任务ID不同；复用已有任务时直接在taskLinks.taskKey填写其taskId。旧tasks回复仅作兼容读取。')
-    assignments:list[ProposedMultiAssignment]
 class Sample(Protocol):
     sampleId:str
     activityId:str

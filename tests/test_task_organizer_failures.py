@@ -36,7 +36,7 @@ class StubModel:
 class OrganizerFailureTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir='tmp'); self.addCleanup(self.tmp.cleanup)
-        self.home = Path(self.tmp.name); self.config = load_config().with_overrides(home=self.home)
+        self.home = Path(self.tmp.name); self.config = load_config(home=self.home, kmhLauncher=self.home/'kmh.mjs')
         (self.home / 'records').mkdir()
         (self.home / 'records' / f'{DAY}.json').write_text(json.dumps([row()], ensure_ascii=False))
 

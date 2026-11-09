@@ -26,7 +26,7 @@ DIAGNOSTIC_TAIL_BYTES=4096
 KNOWN_DIAGNOSTICS=('MISSING_CREDENTIAL','INVALID_CREDENTIAL','ZCODE_CLI_MISSING','ZCODE_LOGIN_REQUIRED','ZCODE_CREDENTIAL_READ_FAILED',
                    'ZCODE_CREDENTIAL_INVALID','ZCODE_CONFIG_PATH_INVALID','ZCODE_TURN_FAILED',
                    'ZCODE_MODEL_REGISTRATION_FAILED','ZCODE_MODEL_CONNECTION_FAILED','ZCODE_PROBE_TIMEOUT',
-                   'OBSERVATION_INPUT_IMAGE_MISSING','FS_NOT_FOUND','FS_NOT_REGULAR_FILE',
+                   'OBSERVATION_INPUT_IMAGE_MISSING','TASK_CONNECT_MISSING','FS_NOT_FOUND','FS_NOT_REGULAR_FILE',
                    '本轮拼图的图片格式无效','读取范围限于本轮 inputFile','ENOENT')
 
 
@@ -35,6 +35,7 @@ class KMHRuntime(NamedTuple):
     profile: str
     tool_id: Optional[str]
     direct_image: bool = False
+    task_connect: bool = False
 
 
 def resolve_kmh_runtime(config):
@@ -52,12 +53,15 @@ def resolve_kmh_runtime(config):
     except (OSError, ValueError):
         manifest = None
     direct_image = False
+    task_connect = False
     if isinstance(manifest, dict):
         profile = next((name for name in _SCENING_TOOL_IDS
                         if manifest.get('profile') == f'@kmh/profile-{name}'), profile)
         direct_image = (manifest.get('profile') == '@kmh/profile-x-scening'
                         and manifest.get('directImageInput') is True)
-    return KMHRuntime(launcher, profile, _SCENING_TOOL_IDS[profile], direct_image)
+        task_connect = (manifest.get('profile') == '@kmh/profile-x-scening'
+                        and manifest.get('taskConnect') is True)
+    return KMHRuntime(launcher, profile, _SCENING_TOOL_IDS[profile], direct_image, task_connect)
 
 
 def token_usage_patch(runtime, result_file, *, breakdown_file=None, steps_file=None):

@@ -3,7 +3,7 @@ import re
 from typing import Union
 from uuid import uuid4
 from pydantic import TypeAdapter
-from scening.task_models import (TaskProposal,MultiTaskProposal,Task,Assignment,TaskLink,Evidence,Progress)
+from scening.task_models import (TaskProposal,TaskConnectArgs,MultiTaskProposal,Task,Assignment,TaskLink,Evidence,Progress)
 
 class ProposalError(ValueError):
     """携带安全诊断码的建议边界错误；消息仅包含本地位置和校验类型。"""
@@ -39,20 +39,22 @@ def evidence_options(batch):
     return options
 
 
-def compile_proposal(text,batch,doc,day,rows):
+def compile_proposal(proposal,batch,doc,day,rows):
     """校验建议并编译为任务目录、每记录关联与独立进展，保持全部输入只读。
 
-    text是模型完整JSON，batch/rows来自同日已固定活动，doc为旧任务文档或None。
+    proposal为已验证的工具参数，旧运行时沿用完整JSON文本。
+    batch/rows来自同日已固定活动，doc为旧任务文档或None。
     新格式的进展从父任务分支继承归属；旧格式只接受原先有效的一对一建议。
     所有编号、原文、来源及当前批边界验证后返回新集合；异常由调用方保留旧文件。
     本函数仅分配新任务/进展ID，文件提交、取消和日锁归调用方负责。
     """
-    proposal=PROPOSAL.validate_json(text)
+    if not isinstance(proposal, TaskConnectArgs):
+        proposal=PROPOSAL.validate_json(proposal)
     by_id={r['id']:r for r in rows};expected={r['id'] for r in batch}
     if {a.activityId for a in proposal.assignments}!=expected or len(proposal.assignments)!=len(expected):
         raise ValueError('本批活动关联缺失或重复')
     tasks=list(doc.tasks) if doc else [];keys={t.taskId:t.taskId for t in tasks}
-    new_tasks=proposal.newTasks if isinstance(proposal,MultiTaskProposal) else proposal.tasks
+    new_tasks=proposal.newTasks if isinstance(proposal,TaskConnectArgs) else proposal.tasks
     for task in new_tasks:
         if task.key in keys or not all(v.strip() for v in (task.key,task.title,task.object,task.goal)):
             raise ProposalError('TASK_ORGANIZER_TASK_DECLARATION','新建任务声明包含重复编号或空描述；已有任务应直接引用其ID')
@@ -72,7 +74,7 @@ def compile_proposal(text,batch,doc,day,rows):
             result.append(Evidence(**{k:v for k,v in option.items() if k!='id'}))
         return result
 
-    if isinstance(proposal,MultiTaskProposal):
+    if isinstance(proposal,TaskConnectArgs):
         used=set()
         for assignment in proposal.assignments:
             links=[];seen=set()

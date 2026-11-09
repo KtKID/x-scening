@@ -51,6 +51,7 @@ async function applyRuntimePluginPatches() {
   );
   for (const [capability, patch] of [
     ['directImageInput', 'kmh-direct-image.patch'],
+    ['taskConnect', 'kmh-task-connect.patch'],
   ]) {
     if (manifest[capability] === true) continue;
     execFileSync(

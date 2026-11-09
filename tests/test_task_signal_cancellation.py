@@ -29,7 +29,7 @@ class TaskSignalCancellationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name)
         self.day = '2026-10-30'
-        config = load_config().with_overrides(home=self.home)
+        config = load_config(home=self.home, kmhLauncher=self.home/'kmh.mjs')
         self.config = config
         self.config_path = self.home / 'observer.yaml'
         self.config_path.write_text(yaml.safe_dump(config.model_dump(mode='json'), allow_unicode=True))

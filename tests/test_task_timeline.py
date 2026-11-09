@@ -23,7 +23,7 @@ class TaskTests(unittest.TestCase):
         self.assertIsNotNone(spec,'MVP缺少任务关联及投影能力')
         self.api=importlib.import_module('scening.task_timeline')
         self.tmp=tempfile.TemporaryDirectory(dir='tmp');self.addCleanup(self.tmp.cleanup)
-        self.home=Path(self.tmp.name); self.config=load_config().with_overrides(home=self.home)
+        self.home=Path(self.tmp.name); self.config=load_config(home=self.home,kmhLauncher=self.home/'kmh.mjs')
         (self.home/'records').mkdir();self.rows=[row()];self.save()
     def save(self): (self.home/'records'/f'{DAY}.json').write_text(json.dumps(self.rows,ensure_ascii=False))
     def proposal(self):

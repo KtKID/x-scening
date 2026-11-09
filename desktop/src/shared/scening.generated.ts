@@ -512,9 +512,9 @@ export const ProposedMultiAssignmentSchema = z.strictObject({
 });
 
 export const MultiTaskProposalSchema = z.strictObject({
-  schemaVersion: z.literal(2),
   newTasks: z.array(ProposedTaskSchema),
   assignments: z.array(ProposedMultiAssignmentSchema),
+  schemaVersion: z.literal(2),
 });
 
 export const SegmentSchema = z.strictObject({
