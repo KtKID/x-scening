@@ -13,7 +13,7 @@ import {
 } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { parseDocument } from 'yaml';
+import { isMap, isSeq, parseDocument } from 'yaml';
 import {
   checkPublishMode,
   checkReleaseTag,
@@ -275,4 +275,20 @@ await test('release: 工作流强制publish、先核验后上传，手动运行�
   );
   assert.ok(content.includes('sha256sum --check SHA256SUMS.txt'));
   assert.ok(content.includes('--verify-tag'));
+  const steps = workflow.getIn(['jobs', 'build', 'steps'], true);
+  assert.ok(isSeq(steps));
+  const upload = steps.items.find(
+    (step) =>
+      isMap(step) &&
+      String(step.get('uses')).startsWith('actions/upload-artifact@'),
+  );
+  assert.ok(isMap(upload));
+  const files = upload.getIn(['with', 'path']);
+  assert.ok(typeof files === 'string');
+  // publish 目录同时放置已解包应用，上传只取本次标签产生的三份附件。
+  assert.deepEqual(files.trim().split('\n'), [
+    'desktop/release/publish/x-scening-${{ env.RELEASE_TAG }}-macOS-arm64.zip',
+    'desktop/release/publish/x-scening-${{ env.RELEASE_TAG }}-macOS-arm64.json',
+    'desktop/release/publish/SHA256SUMS.txt',
+  ]);
 });

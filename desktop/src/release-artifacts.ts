@@ -219,7 +219,7 @@ async function main(): Promise<void> {
           tag,
           values.output
             ? path.resolve(values.output)
-            : path.join(root, 'desktop/release-assets'),
+            : path.join(root, 'desktop/release/publish'),
         ),
         null,
         2,
