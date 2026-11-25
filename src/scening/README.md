@@ -254,6 +254,8 @@ PYTHONPATH=src .venv/bin/python -B -m scening.task_timeline organize --day 2026-
 
 `task_store.py`兼容v1单值关联，首次v2保存前按原字节备份，备份或校验失败保留旧文件。新/变更记录优先处理，当天已处理的v1关系随后逐批升级；其他历史已处理日期继续兼容读取。多任务的唯一连续时段计入互斥时间块，混合时段标记待确认。详见[已确认多任务方案](../../docs/design/task-progress-ownership-fix-20261101.md)与[实施报告](../../docs/spec/task-linked-timeline-mvp/tasks/task-multi-task/dev-report.md)。
 
+查看模型用量或补齐旧卡时，参见[卡片 token 详情](#card-token-details)。
+
 ### 当前验证边界
 
 桌面客户端可启动现有完整活动入口并即时接收采集状态；分析开关在同一Python进程生效，关闭会取消模型任务并回收进程组，短JSON提交按原子边界完成。配置中的desktop.refreshIntervalSeconds控制客户端自动重读记录，默认2秒；详见 [分析控制修复](../../reports/fix/fix-report-20261028-analysis-control.md)。
@@ -267,6 +269,65 @@ PYTHONPATH=src .venv/bin/python -B -m scening.task_timeline organize --day 2026-
 ### 导入维护
 
 活动记录、任务整理、每日回顾和运行控制入口保留当前实现使用的导入；共享协议和保存函数由所属模块维护，测试直接从 `task_models`、`task_store` 引用。六项导入清理及相关回归见[维护任务](../../docs/task/task-unused-import-cleanup.md)。
+
+<a id="card-token-details"></a>
+
+## 卡片 token 详情
+
+> 草稿，待用户检查。
+
+### 功能描述
+
+在时间线活动卡右下角悬停「token详情」，或用键盘聚焦按钮。浮层向上展开，分别列出图片分析和当前任务关联中每次模型请求的输入、输出与总量，也列出会话里有用量记录的重试。鼠标移出、焦点离开或按 Escape 可以关闭。
+
+内置图片分析首轮带图并提交观察，通常只有一笔。旧运行时先请求读取拼图，再提交观察，卡片按会话实际发生的请求显示。任务关联常见的两笔是读取活动资料和生成或提交关联。只有总量的旧记录显示已有总量。单笔分项无法核对时，输入和输出显示「未记录」并保留总量。未整理的关系显示「待关联」。
+
+### 设计理念
+
+用量以模型服务回报的数字为准。输入包含会话单独回报的缓存读写 token，推理 token 已包含在输出中。输入加输出能与总量核对时才展示分项。一次任务关联可能同时处理多条活动，因此每条卡引用整批用量并标出共用条数，合并卡对同批只展示一次。历史回填依赖原会话和当前卡片的准确匹配，能避免把相近时间的请求算到另一张卡上。匹配不了的记录保留原值。[逐请求用量任务](../../docs/spec/task-linked-timeline-mvp/tasks/task-card-token-steps.md)
+
+### 使用方式
+
+**补以前的完整卡片明细，用 [`scripts/backfill_card_token_details.py`](../../scripts/backfill_card_token_details.py)。** 它从本地历史会话恢复图片分析和任务关联的逐笔用量。准备好项目的 `.venv`，在仓库根目录运行，替换日期并选择客户端使用的配置文件。以下示例使用开发版配置。发行版可用 `--config "$HOME/.scening/observer.yaml"`。
+
+```sh
+# 预览一天的匹配结果，正式记录保持原值
+PYTHONPATH=src .venv/bin/python scripts/backfill_card_token_details.py 2026-11-09 --config home/observer.yaml
+
+# 仅预览最新活动及其关联批次，可看到各笔明细
+PYTHONPATH=src .venv/bin/python scripts/backfill_card_token_details.py 2026-11-09 --config home/observer.yaml --latest
+
+# 确认日期和匹配数量后，备份并写入
+PYTHONPATH=src .venv/bin/python scripts/backfill_card_token_details.py 2026-11-09 --config home/observer.yaml --apply
+```
+
+- 配置中的 `home` 决定读取哪份数据。脚本读取 `<home>/kmh/sessions-scening/` 下的原会话，并补写 `records/<日期>.json` 和 `task-timeline/<日期>.json`。整个过程只用本地日志。
+- `imageUpdates` 是待补的图片活动数，`associationBatchUpdates` 是待补的关联批次数。将 `imageWithSteps` 和 `associationWithSteps` 与 `activities` 对比，可看预览或写入后有多少活动具备逐笔明细。一个共享批次可覆盖多张卡。
+- 写入时，每个改动文件的原件备份到同目录的 `.token-backups/`，备份路径会出现在 `backups`。用 `--latest --apply` 可先试写最新活动；如果补的是既有共享批次，同批卡片也会读到该明细。当天正在写入或文件发生变化时，等当前操作结束后重新预览。
+- 只补旧活动的图片分析汇总时，可用 [`scripts/backfill_activity_tokens.py`](../../scripts/backfill_activity_tokens.py)，加 `--include-breakdown` 可补图片分析的汇总输入和输出。完整逐笔明细与任务关联统一走上面的脚本。
+
+本次文档核查在隔离的合成活动和会话上执行了预览、备份写入与重复执行，核对了两类用量和备份原字节。真实卡片和窄窗展示已有[验收记录](../../reports/card-token-steps/01/test-report.md)。
+
+### 代码说明
+
+这项功能跨 KMH、Python 和桌面，下面只列用量链路相关入口。新用量随活动或关联批次一起保存，历史脚本从已保存的会话补齐同一份数据。
+
+| 文件 | 关键入口和处理 |
+| --- | --- |
+| [`kmh-token-usage.mjs`](../../desktop/scripts/kmh-token-usage.mjs) | `apply()` 监听本轮模型回复和重试，`accounting()` 核对报告值并归集输入、输出和总量。在成功结束且可对账时，把汇总和请求清单写到本轮临时文件。 |
+| [`kmh_interpreter.py`](kmh_interpreter.py) · [`activity_memory.py`](activity_memory.py) | `token_usage_patch()` 给内置 KMH 指定本轮用量文件，`KMHInterpreter._scening_call()` 读取分析结果和用量，`read_token_steps()` 核对逐笔总量之和。`TokenStep` 定义单笔结构，`observation_fields()` 把用量随活动保存，结构化观察正文沿用原协议。 |
+| [`task_timeline.py`](task_timeline.py) · [`task_models.py`](task_models.py) · [`task_time.py`](task_time.py) | `organize_day()` 在关联结果通过校验后保存 `AssociationUsage`，让本批活动引用同一批次。`project_day()` 只投影与当前活动来源相符的关联用量。旧客户端沿用原字段，新客户端通过[桌面读取入口](../../desktop/src/main/task-timeline.ts)请求逐笔明细。 |
+| [`TaskTimeline.tsx`](../../desktop/src/renderer/src/TaskTimeline.tsx) · [`style.css`](../../desktop/src/renderer/src/style.css) | `TokenDetails()` 管理浮层并按批次去重，`TokenStepRows()` 逐笔展示。`associationBreakdown()` 在分项齐全且合计可核对时算出关联小计。样式控制按钮上方的位置和可见范围。 |
+| [`backfill_activity_tokens.py`](../../scripts/backfill_activity_tokens.py) | `session_evidence()` 用已附加或已读取的拼图路径及成功提交的完整观察匹配活动；`turn_usage()` 逐笔读取已完成轮次的回报。`plan()` 跳过已有明细、总量冲突和有歧义的会话；`write_with_backup()` 先备份再整份替换文件。 |
+| [`backfill_card_token_details.py`](../../scripts/backfill_card_token_details.py) | `main()` 选择日期或最新活动，默认预览。`association_input()` 拼回任务输入各页，`association_result()` 取已接受的工具提交或旧版 JSON 回复。`matching_assignments()` 核对活动来源、任务、动作和证据，`association_plan()` 仅回填能唯一匹配的批次。`--apply` 沿用分析和任务整理的文件锁。 |
+
+### Spec 索引
+
+| 已核对的 Spec | 对应行为与依据 |
+| --- | --- |
+| [任务时间线 feat02 场景7](../../docs/spec/task-linked-timeline-mvp/spec.md#feat02-按任务片段浏览清楚的时间线) | 浮层交互、逐笔用量、旧卡兼容和共享批次。[逐请求用量任务](../../docs/spec/task-linked-timeline-mvp/tasks/task-card-token-steps.md)记录采集、回填和验证。 |
+| [任务时间线 feat01](../../docs/spec/task-linked-timeline-mvp/spec.md#feat01-自动关联当天同一任务的活动) | 关联用量归当前活动引用的那一批。新工具和旧 JSON 回复的来源见[任务提交工具任务](../../docs/spec/task-linked-timeline-mvp/tasks/task-connect.md)。 |
+| [屏幕感知 P0 feat02 场景1](../../docs/spec/screen-observer-p0/spec.md#feat02-分析变化的画面并跳过重复画面) | 图片用量来自产生活动观察的分析会话。首轮带图的请求路径见[首轮带图任务](../../docs/spec/screen-observer-p0/tasks/task-direct-image-analysis.md)。 |
 
 ## 代码说明
 
