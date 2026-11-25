@@ -8,6 +8,7 @@ import {
   TaskTypePresetsSchema,
 } from '../shared/protocol';
 import type { PresetSnapshot } from '../shared/protocol';
+import { readConfigDefaults } from './runtime-paths';
 
 const MappingSchema = z.record(z.string(), z.unknown());
 
@@ -39,14 +40,7 @@ export class PresetService {
     const { values } = await this.document();
     let taskTypes: unknown = values.taskTypes;
     if (!Object.hasOwn(values, 'taskTypes')) {
-      const defaults = parseDocument(
-        await readFile(path.join(this.root, 'observer.yaml'), 'utf8'),
-        { uniqueKeys: true },
-      );
-      if (defaults.errors.length > 0)
-        throw new Error(
-          defaults.errors.map((error) => error.message).join('；'),
-        );
+      const defaults = await readConfigDefaults(this.root);
       const raw: unknown = defaults.toJS();
       taskTypes = TaskTypePresetsSchema.strip().parse(raw).taskTypes;
     }

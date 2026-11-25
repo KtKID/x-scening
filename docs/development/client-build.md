@@ -14,7 +14,7 @@
 
 ## 本机开发包的签名指纹
 
-本机自用通过 `npm run build` 构建 `dev` 包，从固定入口 `desktop/release/mac-arm64/x-scening.app` 启动。应用标识固定为 `local.x-scening.desktop`，主程序名固定为 `x-scening`。默认使用 Electron 自带的主程序签名。沿用此签名时，每次打包都要复用上一版的 Electron 主程序字节及其签名指纹（`CDHash`）。
+本机自用通过 `npm run build` 构建 `dev` 包，从固定入口 `desktop/release/dev/mac-arm64/x-scening.app` 启动；publish 包固定入口为 `desktop/release/publish/mac-arm64/x-scening.app`。应用标识固定为 `local.x-scening.desktop`，主程序名固定为 `x-scening`。默认使用 Electron 自带的主程序签名。沿用此签名时，每次打包都要复用上一版的 Electron 主程序字节及其签名指纹（`CDHash`）。
 
 1. 打包前记录上一版主程序的 SHA-256 和 `CDHash`，核对本轮 Electron 来源。
 2. 打包后读实际应用包，核对两个值和上一版一致，并检查应用标识、主程序名与固定路径。
@@ -23,7 +23,7 @@
 从项目根目录执行以下命令核对本机包。
 
 ```sh
-app=desktop/release/mac-arm64/x-scening.app
+app=desktop/release/dev/mac-arm64/x-scening.app
 executable=$(/usr/bin/plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")
 /usr/bin/shasum -a 256 "$app/Contents/MacOS/$executable"
 /usr/bin/codesign -d --verbose=4 "$app" 2>&1 | rg '^(Identifier|CDHash|Signature)='

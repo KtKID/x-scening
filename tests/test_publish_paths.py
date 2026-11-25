@@ -43,6 +43,26 @@ class PublishPathTests(unittest.TestCase):
         settings = load_config(self.config).with_overrides(home=Path('~/custom'))
         self.assertEqual(settings.home, self.user_home / 'custom')
 
+    def test_selected_home_is_the_only_runtime_config(self):
+        # 指定的 home 配置缺失或不完整时，错误指向它，仓库模板不参与运行读取。
+        home = self.root / 'chosen home'
+        home.mkdir()
+        selected = home / 'observer.yaml'
+        with patch.dict(os.environ, {'OBSERVER_HOME': str(home)}):
+            with self.assertRaisesRegex(ValueError, 'chosen home/observer.yaml'):
+                load_config()
+            values = yaml.safe_load(self.config.read_text())
+            values.update(home='.', screenshotDir='./images')
+            selected.write_text(yaml.safe_dump(values))
+            with patch.object(observer_config, 'DEFAULT_CONFIG_PATH', self.root / 'unavailable.yaml'):
+                self.assertEqual(load_config().screenshotDir, home / 'images')
+                values.pop('scening')
+                selected.write_text(yaml.safe_dump(values))
+                with self.assertRaisesRegex(ValueError, 'scening') as error:
+                    load_config()
+                self.assertNotIn('unavailable.yaml', str(error.exception))
+            self.assertEqual(load_config(self.config).home, self.user_home / '.scening')
+
     def test_source_defaults_and_private_config_are_separate_from_public(self):
         dev_template = self.root / 'observer.defaults_dev.yaml'
         dev_config = self.root / 'observer_dev.yaml'

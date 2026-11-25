@@ -76,7 +76,6 @@ app.setName(CLIENT_NAME);
 const directory = path.dirname(fileURLToPath(import.meta.url));
 declare const __OBSERVER_LOCAL_BUILD__: unknown;
 declare const __OBSERVER_RUNTIME_MODE__: unknown;
-declare const __OBSERVER_PUBLISH_CONFIG__: string;
 const runningBuild = LocalBuildInfoSchema.parse(__OBSERVER_LOCAL_BUILD__);
 let localBuildTimer: ReturnType<typeof setInterval> | undefined;
 const runtimeMode = RuntimeModeSchema.parse(__OBSERVER_RUNTIME_MODE__);
@@ -102,9 +101,16 @@ const runtimePaths = await prepareRuntimePaths(
   projectRoot,
   runtimeMode,
   process.env.OBSERVER_CONFIG,
-  __OBSERVER_PUBLISH_CONFIG__,
+  undefined,
+  undefined,
+  process.env.OBSERVER_HOME,
 );
 const configPath = runtimePaths.configPath;
+if (
+  process.env.OBSERVER_HOME !== undefined ||
+  process.env.OBSERVER_CONFIG === undefined
+)
+  process.env.OBSERVER_HOME = path.dirname(configPath);
 const cacheRoot = runtimePaths.cacheRoot;
 process.env.SCENING_LOG_DIR = runtimePaths.logRoot;
 const presets = new PresetService(projectRoot, configPath);
@@ -226,10 +232,11 @@ const restartLocalClient = createLocalClientRestart(projectRoot, runningBuild, {
   relaunch: (options) =>
     process.platform === 'darwin'
       ? scheduleMacRestart(
-          localClientPaths(projectRoot).app,
+          localClientPaths(projectRoot, runtimeMode).app,
           projectRoot,
           options.args,
           configPath,
+          process.env.OBSERVER_HOME,
         )
       : app.relaunch(options),
   quit: () => app.quit(),

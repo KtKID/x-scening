@@ -1,9 +1,10 @@
 """运行配置的唯一校验入口；公开默认值来自 observer.yaml。"""
 import json
+import os
 from pathlib import Path
 from typing import Annotated, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator, model_validator
 import yaml
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / 'observer.yaml'
@@ -126,9 +127,9 @@ class DailyReviewConfig(BaseModel):
 
     @model_validator(mode='before')
     @classmethod
-    def legacy_daily_review(cls, value):
+    def legacy_daily_review(cls, value, info: ValidationInfo):
         """旧版仅含maxChars时从权威YAML补齐；新配置保持完整严格校验。"""
-        if isinstance(value, dict) and set(value) == {'maxChars'}:
+        if not (info.context and info.context.get('home_config')) and isinstance(value, dict) and set(value) == {'maxChars'}:
             defaults = _read_config_file(DEFAULT_CONFIG_PATH)['dailyReview']
             return {**defaults, **value}
         return value
@@ -257,34 +258,55 @@ class ObserverConfig(BaseModel):
         return ObserverConfig.model_validate(values)
 
 
-def load_config(path: Optional[Path] = None, **overrides) -> ObserverConfig:
+def _home_config_path(home: Optional[Path] = None) -> Path:
+    """构造与桌面一致的 home 配置位置，相对 home 从项目根展开。"""
+    root = DEFAULT_CONFIG_PATH.parent
+    configured = os.environ.get('OBSERVER_HOME') if home is None else home
+    if configured is not None and not str(configured).strip():
+        raise ValueError('OBSERVER_HOME 路径应有内容')
+    folder = Path(configured).expanduser() if configured is not None else Path('home')
+    if home is not None:
+        folder = folder.resolve()
+    return (root / folder / 'observer.yaml').resolve()
+
+
+def resolve_config_path(path: Optional[Path] = None, *, home: Optional[Path] = None) -> Optional[Path]:
+    """选定运行文件。显式文件用于旧入口，自选 home 和已初始化的默认 home 指向各自配置。"""
+    if path is not None:
+        return Path(path).expanduser().resolve()
+    selected = _home_config_path(home)
+    if home is not None or 'OBSERVER_HOME' in os.environ or selected.is_file():
+        return selected
+    return DEV_CONFIG_PATH if DEV_CONFIG_PATH.is_file() else None
+
+
+def load_config(path: Optional[Path] = None, *, config_home: Optional[Path] = None, **overrides) -> ObserverConfig:
     """只读加载完整配置，解析相对路径并叠加显式覆盖，返回启动快照。
 
-    参数：显式path选择完整配置。省略时优先读取本地observer_dev.yaml，
-    源码首次运行使用公开默认值与开发目录模板，发布资源只含公开模板。
+    参数：显式path选择文件。指定config_home或OBSERVER_HOME时从该目录读取，
+    源码在默认home尚未初始化时兼容旧开发文件与模板。
     YAML原生注释由解析器处理，显式旧JSON的_comments校验后排除。
     路径先展开~用户目录，文件内相对路径基于配置所在目录；CLI覆盖基于当前工作目录。
     返回：通过Pydantic校验的ObserverConfig，默认值始终由所选配置文件提供。
     异常：文件缺失、格式/重复键错误、未知字段或非法值抛带文件定位的ValueError。
     副作用：只读配置；创建图片、运行目录或启动子进程均由校验后的消费者完成。
     """
-    selected = path
-    if selected is None:
-        selected = DEV_CONFIG_PATH if DEV_CONFIG_PATH.is_file() else DEFAULT_CONFIG_PATH
-    source = Path(selected).expanduser().resolve()
+    selected = resolve_config_path(path, home=config_home)
+    source = (selected or DEFAULT_CONFIG_PATH).expanduser().resolve()
+    home_config = source == _home_config_path(config_home)
     try:
         values = _read_config_file(source)
-        if path is None and selected == DEFAULT_CONFIG_PATH and DEV_TEMPLATE_PATH.is_file():
+        if selected is None and DEV_TEMPLATE_PATH.is_file():
             dev_paths = _read_config_file(DEV_TEMPLATE_PATH)
             values.update(home=dev_paths.get('home'), screenshotDir=dev_paths.get('screenshotDir'))
-        if any(block not in values for block in ('scening', 'analysis', 'control', 'dailyReview', 'taskTypes', 'taskTimeline')):
+        if not home_config and any(block not in values for block in ('scening', 'analysis', 'control', 'dailyReview', 'taskTypes', 'taskTimeline')):
             defaults = _read_config_file(DEFAULT_CONFIG_PATH)
             for block in ('scening', 'analysis', 'control', 'dailyReview', 'taskTypes', 'taskTimeline'):
                 if block not in values:
                     if block not in defaults:
                         raise ValueError(f'项目默认配置缺少 {block} 策略块')
                     values[block] = defaults[block]
-        settings = ObserverConfig.model_validate(values)
+        settings = ObserverConfig.model_validate(values, context={'home_config': home_config})
         values = settings.model_dump()
         for key in ('home', 'screenshotDir', 'kmhLauncher'):
             values[key] = (source.parent / values[key].expanduser()).resolve()

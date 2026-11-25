@@ -46,6 +46,7 @@ async function fixture(
     buildId: randomUUID(),
     version: '0.2.0',
     createdAt: '2026-11-05T00:00:00.000Z',
+    mode: 'publish',
   };
   try {
     await mkdir(path.join(input, 'out/main'), { recursive: true });
@@ -197,6 +198,7 @@ await test('release: 包内版本及构建标记不一致时拒绝', { skip: !ma
         buildId: randomUUID(),
         version: '0.2.0',
         createdAt: '2026-11-05T00:00:00.000Z',
+        mode: 'publish',
       }),
     );
     await assert.rejects(verifyMacRelease(app, 'v0.2.0'), /构建标记/);

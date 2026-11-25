@@ -22,7 +22,7 @@ from scening.activity_memory import ActivityFrame, ActivityMemory, ObservationRe
 from scening.app_identity import frontmost_application
 from scening.analysis_batch import BatchFrame, compose_batch, frame_metadata
 from scening.kmh_interpreter import KMHCallError, KMHInterpreter
-from scening.observer_config import DEV_CONFIG_PATH, load_config
+from scening.observer_config import load_config, resolve_config_path
 from scening.collector import SensingCollector
 from scening.activity_evidence import EvidenceStore
 from scening.task_store import read_activities,digest
@@ -481,7 +481,7 @@ def main(argv=None):
     """
     parser=argparse.ArgumentParser(description='多屏感知、JPEG候选、KMH理解与每日JSON活动记忆')
     parser.add_argument('--config',type=Path,help='完整配置YAML文件（兼容显式JSON）')
-    parser.add_argument('--home',type=Path,help='临时覆盖活动数据根目录')
+    parser.add_argument('--home',type=Path,help='指定数据根目录，未指定--config时从该目录读取observer.yaml')
     parser.add_argument('--screenshot-dir',type=Path,help='临时覆盖截图根目录，正式图片保存在采集日期子目录')
     parser.add_argument('--interval',type=float,help='临时覆盖候选消费的最小开始间隔，秒')
     parser.add_argument('--summary-interval',type=float,help='临时覆盖总结周期，秒')
@@ -501,14 +501,12 @@ def main(argv=None):
                 log_event({'stage':'arguments','result':'failed','message':'活动观察参数解析失败'})
             return int(error.code or 0)
         try:
-            settings=load_config(args.config,home=args.home,screenshotDir=args.screenshot_dir,sampleIntervalSeconds=args.interval,summaryIntervalSeconds=args.summary_interval,captureCount=args.count,differenceThreshold=args.difference_threshold,captureTimeoutSeconds=args.capture_timeout,modelTimeoutSeconds=args.model_timeout)
+            config_path=resolve_config_path(args.config,home=args.home)
+            settings=load_config(config_path,config_home=args.home,home=args.home,screenshotDir=args.screenshot_dir,sampleIntervalSeconds=args.interval,summaryIntervalSeconds=args.summary_interval,captureCount=args.count,differenceThreshold=args.difference_threshold,captureTimeoutSeconds=args.capture_timeout,modelTimeoutSeconds=args.model_timeout)
         except ValueError as error:
             log_event({'stage':'configuration','result':'failed','message':str(error)})
             print(str(error),file=sys.stderr)
             return 2
-        config_path=args.config
-        if config_path is None and DEV_CONFIG_PATH.is_file():
-            config_path=DEV_CONFIG_PATH
         return run_activity(config=settings,summary_on_exit=args.summary_on_exit,capture_only=args.capture_only,
                             config_path=config_path if args.screenshot_dir is None else None)
     except (OSError,ValueError,RuntimeError) as error:

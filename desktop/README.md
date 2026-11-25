@@ -4,7 +4,7 @@ Electron + React + TypeScript 的黄纸底时间线客户端。启动默认读�
 
 2026-11-03 壳布局调整：左侧148px“明镜”导航提供时间线、回顾、整理与底部设置；顶部日期与星期居中；概览上移并移除标题下的重复日期。功能定义见 [Spec feat11场景1](../docs/spec/screen-observer-p0/spec.md#feat11-在桌面客户端浏览时间线)，本轮范围及验证见[三处壳布局task](../docs/spec/screen-observer-p0/tasks/task-client-shell-polish.md)。
 
-应用名为 **x-scening**，macOS图标来自已确认的明镜Logo。当前固定入口为`desktop/release/mac-arm64/x-scening.app`；`Observer.app`作为兼容软链接保留，旧版更新继续可达。
+应用名为 **x-scening**，macOS图标来自已确认的明镜Logo。当前固定入口按构建模式分为`desktop/release/dev/mac-arm64/x-scening.app`与`desktop/release/publish/mac-arm64/x-scening.app`，dev与publish互不覆盖；`Observer.app`作为兼容软链接保留，旧版更新继续可达。
 
 ## 启动
 
@@ -30,7 +30,7 @@ node desktop/scripts/prepare-kmh.mjs
 desktop/scripts/run.sh run check
 desktop/scripts/run.sh version patch --no-git-tag-version
 desktop/scripts/run.sh run build
-open desktop/release/mac-arm64/x-scening.app
+open desktop/release/dev/mac-arm64/x-scening.app
 ```
 
 开发模式应用使用项目源码、`.venv` 和内置 Agent 运行时。界面开发使用 `./desktop/run.sh`。
@@ -91,9 +91,9 @@ Windows PowerShell 提供等价的项目内环境入口：`desktop/scripts/run.p
 
 ## 构建模式与数据目录
 
-本地`npm run build`使用`dev`模式；GitHub Actions的Release事件或tag构建自动使用`publish`模式。模式随客户端编译产物保存，dev 首次启动使用 [公开默认值](../observer.yaml) 和 [开发目录模板](../observer.defaults_dev.yaml) 生成项目根目录的 `observer_dev.yaml`，之后直接读取这份由 Git 忽略的个人配置。默认 home 为 `./home`，截图目录为 `./data/snapshot-v1`。手动验证发布构建可执行`npm run build:publish`。
+本地 `npm run build` 使用 `dev` 模式。dev 默认读取项目的 `home/observer.yaml`，首次启动从旧 `observer_dev.yaml` 迁移已有设置，或用 [公开默认值](../observer.yaml) 和 [开发目录模板](../observer.defaults_dev.yaml) 初始化。截图默认位于项目的 `data/snapshot-v1`，迁移保留已配置的实际目录。
 
-publish首次启动在`~/.scening/observer.yaml`保存用户配置，默认活动、总结和KMH数据归`~/.scening`，正式截图归`~/.scening/snapshots`，桌面缓存归`~/.scening/desktop/.cache`，日志归`~/.scening/logs`。已有用户配置原文保留，`OBSERVER_CONFIG`可显式选择另一份配置。`~`由Python与桌面统一展开为当前用户主目录。
+GitHub Release 或 tag 构建使用 `publish` 模式，默认读取 `~/.scening/observer.yaml`，配置缺失时初始化。`OBSERVER_HOME` 可指定配置所在的 home，应用读取其中的 `observer.yaml`。旧显式配置入口 `OBSERVER_CONFIG` 在未指定 `OBSERVER_HOME` 时可用。`~` 由 Python 与桌面展开为当前用户主目录。
 
 开启分析时，点击「开始截屏」会先检查当前图片模型和 API 密钥。缺少配置时，界面提示前往「设置 → 模型」，采集保持停止。仅截屏模式可直接保存截图。
 
@@ -133,7 +133,7 @@ publish首次启动在`~/.scening/observer.yaml`保存用户配置，默认活�
 
 `src/scening/activity_memory.py` / `observer_config.py` 继续拥有活动与配置协议，`daily_review.py`拥有独立每日回顾协议和文件，`daily_review_state.py`拥有逐日状态与视图协议。`contracts` 使用项目 `.venv` 导出 Pydantic JSON Schema，生成 Zod；`contracts:check` 检查漂移。现有 Python 自定义的日期/区间/正文约束在读取时补核对。位置配置采用生成模型的字段投影。UI消息和派生 title/id 由 `shared/protocol.ts` 定义，正式活动所有字段沿用原文件，扩展字段保持。
 
-界面以记录中的钟点排列，活动条数表示已保存记录的数量；采样活动区间的统计含义继续沿用现有观察模型。客户端读取home、截图和配置，Python继续独占正式数据写入。自动更新与手动刷新均读取完整的已落盘文件。桌面间隔从当前所选配置读取，显式旧配置缺少desktop块时沿用项目YAML该块。
+界面以记录中的钟点排列，活动条数表示已保存记录的数量。客户端读取当前配置指定的 home 和截图，Python 独占正式数据写入。自动更新与手动刷新均读取完整的已落盘文件，桌面刷新间隔从当前配置读取。
 
 ## 检查和构建
 
@@ -150,7 +150,7 @@ desktop/scripts/run.sh exec -- tsx tests/capture.e2e.ts
 desktop/scripts/run.sh run package
 ```
 
-`desktop/scripts/run.sh run build`完成编译与打包，统一发布到`desktop/release/mac-arm64/x-scening.app`；`run package`复用同一流程。每次构建更新这个固定入口，应用包核对完整并就绪后发布检测标记。`out/`保留编译中间结果，`run start`用于开发预览；正式使用从固定应用入口启动。本地客户端启动时按应用位置定位项目根。环境变量 `OBSERVER_PROJECT_ROOT`、`OBSERVER_CONFIG` 可显式选择其他项目根或配置文件。源码采用三平台 Electron API；本轮平台运行证据以 task 为准。
+`desktop/scripts/run.sh run build`完成编译与打包，dev默认发布到`desktop/release/dev/mac-arm64/x-scening.app`，`--mode publish`发布到`desktop/release/publish/mac-arm64/x-scening.app`；`run package`复用同一流程。每次构建更新对应模式的固定入口，应用包核对完整并就绪后发布同模式检测标记。`out/`保留编译中间结果，`run start`用于开发预览；正式使用从固定应用入口启动。本地客户端启动时按应用位置定位项目根。环境变量 `OBSERVER_PROJECT_ROOT`、`OBSERVER_CONFIG` 可显式选择其他项目根或配置文件。源码采用三平台 Electron API；本轮平台运行证据以 task 为准。
 
 运行中的客户端每60秒检查新构建，提示中点击“重启并更新”即可安全收尾并自动打开固定入口的新版本。等待时显示“正在重启…”，失败保留当前窗口并显示完整原因；见[一键更新task](../docs/spec/screen-observer-p0/tasks/task-local-client-restart.md)。
 

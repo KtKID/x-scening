@@ -132,8 +132,8 @@ class SnapshotPathTests(unittest.TestCase):
         self.assertEqual(config.screenshotDir, self.snapshots)
         self.assertEqual(config.with_overrides(home=self.root / 'other-home').screenshotDir, self.snapshots)
         before = self.path.read_bytes()
-        with patch.object(activity, 'DEV_CONFIG_PATH', self.path), \
-             patch('scening.observer_config.DEV_CONFIG_PATH', self.path), \
+        with patch('scening.observer_config.DEV_CONFIG_PATH', self.path), \
+             patch('scening.observer_config.DEFAULT_CONFIG_PATH', self.root / 'observer.yaml'), \
              patch.object(activity, 'run_activity', return_value=0) as call:
             self.assertEqual(activity.main(['--capture-only']), 0)
             self.assertEqual(call.call_args.kwargs['config_path'], self.path)

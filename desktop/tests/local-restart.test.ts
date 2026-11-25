@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createLocalClientRestart } from '../src/version-check/restart';
 import { localClientPaths } from '../src/version-check/paths';
 import {
-  LOCAL_BUILD_MARKER,
+  localBuildMarkerPath,
   LocalBuildInfoSchema,
 } from '../src/version-check/protocol';
 
@@ -16,6 +16,7 @@ const running = LocalBuildInfoSchema.parse({
   buildId: randomUUID(),
   version: '0.1.12',
   createdAt: '2026-11-03T00:00:00.000Z',
+  mode: 'dev',
 });
 const next = {
   ...running,
@@ -25,16 +26,19 @@ const next = {
 
 async function fixture(run: (folder: string) => Promise<void>) {
   const folder = await mkdtemp(path.join(root, 'tmp/local-restart-'));
-  const client = localClientPaths(folder);
+  const client = localClientPaths(folder, 'dev');
   await mkdir(path.dirname(client.executable), { recursive: true });
   await mkdir(path.dirname(client.info), { recursive: true });
-  await mkdir(path.dirname(path.join(folder, LOCAL_BUILD_MARKER)), {
+  await mkdir(path.dirname(path.join(folder, localBuildMarkerPath('dev'))), {
     recursive: true,
   });
   await writeFile(client.executable, 'executable');
   await writeFile(client.archive, 'archive');
   await writeFile(client.info, JSON.stringify(next));
-  await writeFile(path.join(folder, LOCAL_BUILD_MARKER), JSON.stringify(next));
+  await writeFile(
+    path.join(folder, localBuildMarkerPath('dev')),
+    JSON.stringify(next),
+  );
   try {
     await run(folder);
   } finally {
@@ -63,7 +67,7 @@ await test('J1 完成收尾后才安排固定入口重启并退出', async () =>
       },
       relaunch: (options) => {
         assert.deepEqual(options, {
-          execPath: localClientPaths(folder).executable,
+          execPath: localClientPaths(folder, 'dev').executable,
           args: [],
         });
         events.push('relaunch');
@@ -110,16 +114,22 @@ await test('J2 连续请求共用一次收尾及重启', async () =>
 await test('J3 缺失损坏当前或不匹配包均保留原窗口', async () => {
   for (const kind of ['missing', 'broken', 'current', 'mismatch'])
     await fixture(async (folder) => {
-      const marker = path.join(folder, LOCAL_BUILD_MARKER);
+      const marker = path.join(folder, localBuildMarkerPath('dev'));
       const events: string[] = [];
       if (kind === 'missing') await rm(marker);
       if (kind === 'broken') await writeFile(marker, '{');
       if (kind === 'current') {
         await writeFile(marker, JSON.stringify(running));
-        await writeFile(localClientPaths(folder).info, JSON.stringify(running));
+        await writeFile(
+          localClientPaths(folder, 'dev').info,
+          JSON.stringify(running),
+        );
       }
       if (kind === 'mismatch')
-        await writeFile(localClientPaths(folder).info, JSON.stringify(running));
+        await writeFile(
+          localClientPaths(folder, 'dev').info,
+          JSON.stringify(running),
+        );
       const restart = createLocalClientRestart(folder, running, {
         shutdown: () => {
           events.push('shutdown');
@@ -174,7 +184,10 @@ await test('J5 收尾期间新包失去一致性则保留原窗口', async () =>
     const restart = createLocalClientRestart(folder, running, {
       shutdown: async () => {
         events.push('shutdown');
-        await writeFile(localClientPaths(folder).info, JSON.stringify(running));
+        await writeFile(
+          localClientPaths(folder, 'dev').info,
+          JSON.stringify(running),
+        );
       },
       relaunch: () => {
         events.push('relaunch');

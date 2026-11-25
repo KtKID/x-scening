@@ -13,6 +13,7 @@ import {
 import type { EditableConfig, SettingsSnapshot } from '../shared/protocol';
 import { settingLabel } from '../shared/settings';
 import { withReason } from './diagnostics';
+import { readConfigDefaults } from './runtime-paths';
 
 const execute = promisify(execFile);
 const MappingSchema = z.record(z.string(), z.unknown());
@@ -60,35 +61,33 @@ export class SettingsService {
 
   async read(): Promise<SettingsSnapshot> {
     const { content, values } = await this.document();
-    const defaults = (
-      await this.document(path.join(this.root, 'observer.yaml'))
-    ).values;
-    // 与 Python 旧配置兼容规则一致；桌面刷新配置使用项目 YAML 的默认块。
-    for (const key of [
+    const missing = [
       'scening',
       'analysis',
       'control',
       'dailyReview',
       'taskTypes',
       'taskTimeline',
-    ])
-      if (!Object.hasOwn(values, key)) values[key] = defaults[key];
-    values.desktop ??= defaults.desktop;
-    const normalized = await execute(
-      path.join(this.root, '.venv/bin/python'),
-      [
-        '-B',
-        '-c',
-        'import json,sys; from scening.observer_config import DailyReviewConfig; print(DailyReviewConfig.model_validate(json.loads(sys.argv[1])).model_dump_json())',
-        JSON.stringify(values.dailyReview),
-      ],
-      {
-        cwd: this.root,
-        env: { ...process.env, PYTHONPATH: path.join(this.root, 'src') },
-      },
+      'desktop',
+    ].filter((key) =>
+      key === 'desktop' ? values.desktop == null : !Object.hasOwn(values, key),
     );
-    const daily: unknown = JSON.parse(normalized.stdout);
-    values.dailyReview = daily;
+    const review = MappingSchema.safeParse(values.dailyReview).data;
+    const legacyReview =
+      review &&
+      Object.keys(review).length === 1 &&
+      Object.hasOwn(review, 'maxChars');
+    if (missing.length || legacyReview) {
+      const defaults = MappingSchema.parse(
+        (await readConfigDefaults(this.root)).toJS(),
+      );
+      for (const key of missing) values[key] = defaults[key];
+      if (legacyReview)
+        values.dailyReview = {
+          ...MappingSchema.parse(defaults.dailyReview),
+          ...review,
+        };
+    }
 
     const config = EditableConfigSchema.parse(
       Object.fromEntries(

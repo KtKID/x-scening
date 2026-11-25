@@ -1,11 +1,16 @@
 import path from 'node:path';
+import type { RuntimeMode } from '../runtime-mode';
 
 export const CLIENT_NAME = 'x-scening';
 
-/** 当前平台的固定发布入口；内部暂存与上一份产物统一收在.cache。 */
+/**
+ * 按构建模式区分的固定发布入口；dev与publish互不覆盖。
+ * 内部暂存与上一份产物统一收在.cache。
+ */
 export function localClientPaths(
   root: string,
-  output = path.join(root, 'desktop/release'),
+  mode: RuntimeMode,
+  output = path.join(root, 'desktop/release', mode),
 ) {
   const mac = process.platform === 'darwin';
   const folder = mac

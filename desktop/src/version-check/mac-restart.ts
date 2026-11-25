@@ -9,6 +9,7 @@ export async function scheduleMacRestart(
   root: string,
   args: string[],
   config?: string,
+  home?: string,
 ): Promise<void> {
   const folder = path.join(root, 'desktop/.cache');
   await mkdir(folder, { recursive: true });
@@ -22,6 +23,7 @@ export async function scheduleMacRestart(
       `OBSERVER_PROJECT_ROOT=${root}`,
     ];
     if (config) launch.push('--env', `OBSERVER_CONFIG=${config}`);
+    if (home) launch.push('--env', `OBSERVER_HOME=${home}`);
     if (args.length) launch.push('--args', ...args);
     // 所有动态值通过位置参数传递，避免路径中的空格和shell字符被解释。
     const child = spawn(

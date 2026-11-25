@@ -35,7 +35,7 @@ x-scening — macOS 原生的被动式屏幕感知系统，通过低成本视觉
 
 三个职责由运行调度器衔接，解释结果与截图元信息合成为统一的 `ActivityEvent`。后续来源接入沿用该契约，保持观察、理解、记录各自的职责。字段与数据归属见 [每日记录设计](docs/spec/screen-observer-p0/tech-design.md#records)。
 
-公开模板为 [observer.yaml](observer.yaml)，dev 个人配置位于 Git 忽略的 `observer_dev.yaml`，publish 用户配置位于 `~/.scening/observer.yaml`。每个字段旁的原生 `#` 注释提供中文用途、单位和值域说明，字段及值域见 [配置设计](docs/spec/screen-observer-p0/tech-design.md#一份配置明确生效时机d02)。`--config`选择完整配置，显式CLI参数临时覆盖，修改后重启生效；数值默认值统一在YAML维护，源码通过Pydantic校验快照读取。
+公开模板为 [observer.yaml](observer.yaml)。运行入口先选择 home，再读取其中的 `observer.yaml`，dev 默认 `./home`，publish 默认 `~/.scening`，可用 `OBSERVER_HOME` 指定。首次 dev 启动从旧个人配置迁移，保留路径指向与原文件。Python `--config` 可显式选择配置，字段及值域见 [配置设计](docs/spec/screen-observer-p0/tech-design.md#一份配置明确生效时机d02) 与 [home 配置任务](docs/spec/screen-observer-p0/tasks/task-home-runtime-config.md)。
 
 应用代码统一位于 `src/scening/`；感知源码参考副本和来源清单归档在 `docs/task/archived-sensing/`，唤醒脚本归档在 `docs/task/archived-wake-word/`。测试位于 tests，验证产物位于 reports。
 
@@ -89,7 +89,7 @@ x-scening — macOS 原生的被动式屏幕感知系统，通过低成本视觉
 ## 协作与表达
 
 - 桌面打包和升版遵循[桌面客户端打包规范](docs/development/client-build.md)。本机每次打包升修订号。默认沿用 Electron 自带的签名并复核主程序指纹，用户授权时可显式指定 Apple Development 证书。准备 GitHub Release 升次版本并将修订号归零。更新提示分别显示当前版本与新版本。提交与发布按用户授权执行。
-- 本机客户端通过统一build入口完成编译、打包并发布至固定应用位置后，运行中的客户端每60秒检查应用与成功标记，提供“重启并更新”以安全收尾并自动切换；macOS Apple Silicon固定入口为desktop/release/mac-arm64/x-scening.app，更新时保持入口身份；实现与验证见[本机构建检测task](docs/spec/screen-observer-p0/tasks/task-local-client-build.md)和[一键更新task](docs/spec/screen-observer-p0/tasks/task-local-client-restart.md)。
+- 本机客户端通过统一build入口完成编译、打包并发布至固定应用位置后，运行中的客户端每60秒检查应用与成功标记，提供“重启并更新”以安全收尾并自动切换；macOS Apple Silicon固定入口按模式分为desktop/release/dev/mac-arm64/x-scening.app与desktop/release/publish/mac-arm64/x-scening.app，运行中的客户端只检查同模式入口并保持其身份；实现与验证见[本机构建检测task](docs/spec/screen-observer-p0/tasks/task-local-client-build.md)和[一键更新task](docs/spec/screen-observer-p0/tasks/task-local-client-restart.md)。
 
 - 回答先给结论，直接、具体，深度与问题复杂度相称。
 - 优先使用直接肯定句；真实区别采用平行的正向陈述。

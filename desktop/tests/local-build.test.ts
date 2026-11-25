@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import { publishLocalBuild } from '../src/version-check/build';
 import { readLocalBuild } from '../src/version-check/check';
 import {
-  LOCAL_BUILD_MARKER,
+  localBuildMarkerPath,
   LocalBuildInfoSchema,
 } from '../src/version-check/protocol';
 import type { LocalBuildInfo } from '../src/version-check/protocol';
@@ -25,6 +25,7 @@ const previous = LocalBuildInfoSchema.parse({
   buildId: randomUUID(),
   version: '0.1.11',
   createdAt: '2026-11-03T00:00:00.000Z',
+  mode: 'dev',
 });
 const next = {
   ...previous,
@@ -60,10 +61,10 @@ async function packaged(output: string, build: LocalBuildInfo) {
 }
 async function fixture(run: (root: string, marker: string) => Promise<void>) {
   const root = await mkdtemp(path.join(project, 'tmp/local-build-unit-'));
-  const marker = path.join(root, LOCAL_BUILD_MARKER);
+  const marker = path.join(root, localBuildMarkerPath('dev'));
   await mkdir(path.dirname(marker), { recursive: true });
   await writeFile(marker, JSON.stringify(previous));
-  await packaged(path.join(root, 'desktop/release'), previous);
+  await packaged(path.join(root, 'desktop/release/dev'), previous);
   try {
     await run(root, marker);
   } finally {
@@ -93,7 +94,7 @@ await test('U1 应用包完整发布到固定入口后才更新标记', async ()
         await readFile(
           path.join(
             root,
-            'desktop/release',
+            'desktop/release/dev',
             relativeApp,
             resources,
             'local-client-build.json',
@@ -116,7 +117,7 @@ await test('U2 编译失败、缺产物和打包失败均保持上次可用包�
   await fixture(async (root, marker) => {
     const archive = path.join(
       root,
-      'desktop/release',
+      'desktop/release/dev',
       relativeApp,
       resources,
       'app.asar',
@@ -158,11 +159,11 @@ await test('U3 标记必须匹配固定应用包，缺失或损坏可恢复', as
     assert.equal((await readLocalBuild(root, previous)).status, 'current');
     await writeFile(marker, JSON.stringify(next));
     assert.equal((await readLocalBuild(root, previous)).status, 'unavailable');
-    await packaged(path.join(root, 'desktop/release'), next);
+    await packaged(path.join(root, 'desktop/release/dev'), next);
     assert.equal((await readLocalBuild(root, previous)).status, 'available');
     const archive = path.join(
       root,
-      'desktop/release',
+      'desktop/release/dev',
       relativeApp,
       resources,
       'app.asar',
@@ -179,7 +180,7 @@ await test('U3 标记必须匹配固定应用包，缺失或损坏可恢复', as
         'unavailable',
       );
     }
-    await packaged(path.join(root, 'desktop/release'), next);
+    await packaged(path.join(root, 'desktop/release/dev'), next);
     await writeFile(marker, JSON.stringify(next));
     assert.equal((await readLocalBuild(root, next)).status, 'current');
   });
@@ -207,7 +208,7 @@ await test('发布签名失败时保留上一份应用和成功标记', async ()
 });
 await test('U4 连续构建复用唯一固定发布路径', async () => {
   await fixture(async (root) => {
-    const entry = path.join(root, 'desktop/release', relativeApp);
+    const entry = path.join(root, 'desktop/release/dev', relativeApp);
     const inode = (await stat(entry)).ino;
     for (const info of [
       next,
@@ -230,7 +231,7 @@ await test('U4 连续构建复用唯一固定发布路径', async () => {
           await readFile(
             path.join(
               root,
-              'desktop/release',
+              'desktop/release/dev',
               relativeApp,
               resources,
               'local-client-build.json',
@@ -241,10 +242,10 @@ await test('U4 连续构建复用唯一固定发布路径', async () => {
         info,
       );
       assert.deepEqual(await readdir(path.join(root, 'desktop/release')), [
-        'mac-arm64',
+        'dev',
       ]);
       assert.deepEqual(
-        await readdir(path.join(root, 'desktop/release/mac-arm64')),
+        await readdir(path.join(root, 'desktop/release/dev/mac-arm64')),
         ['x-scening.app'],
       );
     }
@@ -295,7 +296,7 @@ await test('U6 发布标记失败后恢复上一份完整应用', async () => {
   await fixture(async (root, marker) => {
     const archive = path.join(
       root,
-      'desktop/release',
+      'desktop/release/dev',
       relativeApp,
       resources,
       'app.asar',
@@ -317,7 +318,7 @@ await test('U6 发布标记失败后恢复上一份完整应用', async () => {
         await readFile(
           path.join(
             root,
-            'desktop/release',
+            'desktop/release/dev',
             relativeApp,
             resources,
             'local-client-build.json',
@@ -333,7 +334,7 @@ await test('U6 发布标记失败后恢复上一份完整应用', async () => {
 await test('U8 首次改名保留原入口身份和旧版更新路径', async () => {
   await fixture(async (root, marker) => {
     const { rename } = await import('node:fs/promises');
-    const current = path.join(root, 'desktop/release', relativeApp);
+    const current = path.join(root, 'desktop/release/dev', relativeApp);
     const legacy = path.join(path.dirname(current), 'Observer.app');
     await rename(current, legacy);
     const inode = (await stat(legacy)).ino;

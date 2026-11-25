@@ -32,7 +32,7 @@ export function createLocalClientRestart(
       await actions.shutdown();
       await requireUpdate();
       await actions.relaunch({
-        execPath: localClientPaths(root).executable,
+        execPath: localClientPaths(root, running.mode).executable,
         args: [],
       });
       actions.quit();

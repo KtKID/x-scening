@@ -20,7 +20,7 @@ import { z } from 'zod';
 import { localClientPaths } from '../src/version-check/paths';
 import {
   LOCAL_BUILD_CHECK_INTERVAL_MS,
-  LOCAL_BUILD_MARKER,
+  localBuildMarkerPath,
   LocalBuildInfoSchema,
   LocalBuildStatusSchema,
 } from '../src/version-check/protocol';
@@ -46,6 +46,18 @@ try {
   await cp(path.join(desktop, 'src'), path.join(client, 'src'), {
     recursive: true,
   });
+  for (const directory of ['scripts', 'resources']) {
+    await cp(path.join(desktop, directory), path.join(client, directory), {
+      recursive: true,
+    });
+  }
+  for (const directory of ['src', '.venv', 'vendor']) {
+    await symlink(
+      path.join(root, directory),
+      path.join(temporary, directory),
+      'dir',
+    );
+  }
   for (const file of [
     'package.json',
     'package-lock.json',
@@ -68,7 +80,12 @@ try {
   );
   await writeFile(
     path.join(temporary, 'observer.yaml'),
-    'home: ./home\nscreenshotDir: ./snapshots\n',
+    await readFile(path.join(root, 'observer.yaml'), 'utf8'),
+  );
+  await mkdir(path.join(temporary, 'home'));
+  await writeFile(
+    path.join(temporary, 'home/observer.yaml'),
+    'home: .\nscreenshotDir: ./snapshots\n',
   );
   const setVersion = async (version: string) => {
     await execute(
@@ -93,24 +110,45 @@ try {
     );
     return LocalBuildInfoSchema.parse(
       JSON.parse(
-        await readFile(path.join(temporary, LOCAL_BUILD_MARKER), 'utf8'),
+        await readFile(
+          path.join(temporary, localBuildMarkerPath('dev')),
+          'utf8',
+        ),
       ),
     );
   };
   await setVersion('0.1.14');
   const first = await compile('window-build-first');
-  const executablePath = localClientPaths(temporary).executable;
-  const publishedApp = localClientPaths(temporary).app;
+  const executablePath = localClientPaths(temporary, 'dev').executable;
+  const publishedApp = localClientPaths(temporary, 'dev').app;
   const appInode = (await stat(publishedApp)).ino;
   application = await electron.launch({
     executablePath,
     args: [],
-    env: { ...process.env, OBSERVER_PROJECT_ROOT: temporary },
+    env: Object.fromEntries(
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] =>
+          typeof entry[1] === 'string' &&
+          ![
+            'OBSERVER_PROJECT_ROOT',
+            'OBSERVER_CONFIG',
+            'OBSERVER_HOME',
+          ].includes(entry[0]),
+      ),
+    ),
     timeout: 30000,
   });
   const processId = application.process().pid;
   const page = await application.firstWindow();
   page.on('pageerror', (error) => errors.push(error.message));
+  const snapshot = await page.evaluate(() =>
+    window.observer?.readDay({ day: '2026-11-25', source: 'local' }),
+  );
+  assert.equal(
+    snapshot?.locations.configPath,
+    path.join(temporary, 'home/observer.yaml'),
+  );
+  assert.deepEqual(snapshot?.issues, []);
   await page.coverage.startJSCoverage({ resetOnNavigation: false });
   await page.reload();
   const readStatus = async () =>
@@ -121,10 +159,10 @@ try {
   {
     const diagnostic = await application.evaluate(({ app }, fixtureRoot) => {
       const fs = process.getBuiltinModule('fs');
-      const resources = `${fixtureRoot}/desktop/release/mac-arm64/x-scening.app/Contents/Resources`;
+      const resources = `${fixtureRoot}/desktop/release/dev/mac-arm64/x-scening.app/Contents/Resources`;
       const archive = fs.statSync(`${resources}/app.asar`);
       const executable = fs.statSync(
-        `${fixtureRoot}/desktop/release/mac-arm64/x-scening.app/Contents/MacOS/x-scening`,
+        `${fixtureRoot}/desktop/release/dev/mac-arm64/x-scening.app/Contents/MacOS/x-scening`,
       );
       return {
         platform: process.platform,
@@ -138,7 +176,7 @@ try {
         },
         executable: executable.isFile(),
         marker: fs.readFileSync(
-          `${fixtureRoot}/desktop/.cache/local-client-build.json`,
+          `${fixtureRoot}/desktop/.cache/local-client-build-dev.json`,
           'utf8',
         ),
         packaged: fs.readFileSync(
@@ -156,7 +194,7 @@ try {
   console.log(JSON.stringify({ stage: 'first-ready' }));
   assert.equal(initial.running.buildId, first.buildId);
   assert.equal(await page.locator('.local-build-notice').count(), 0);
-  const marker = path.join(temporary, LOCAL_BUILD_MARKER);
+  const marker = path.join(temporary, localBuildMarkerPath('dev'));
   await writeFile(marker, '{');
   assert.equal((await readStatus()).status, 'unavailable');
   await page.getByRole('button', { name: '设置', exact: true }).click();
@@ -231,7 +269,7 @@ try {
   assert.equal(application.process().exitCode, null);
   await page.screenshot({ path: path.join(pictures, 'notice.png') });
   await writeFile(marker, JSON.stringify(second));
-  // 仅为自动重开的夹具附加本机调试端口；原生relaunch与quit均真实执行。
+  // 给隔离重启附加调试端口，macOS 继续由真实 LaunchServices 打开应用。
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -244,6 +282,46 @@ try {
   await application.evaluate(
     ({ app }, { file, port }) => {
       const { writeFileSync } = process.getBuiltinModule('fs');
+      if (process.platform === 'darwin') {
+        const child = process.getBuiltinModule('child_process');
+        const { syncBuiltinESMExports } = process.getBuiltinModule('module');
+        child.spawn = new Proxy(child.spawn, {
+          apply(target, receiver: unknown, parameters: unknown[]) {
+            const [command, rawArgs, options] = parameters;
+            const args: unknown[] | undefined = Array.isArray(rawArgs)
+              ? rawArgs
+              : undefined;
+            if (
+              command !== '/bin/sh' ||
+              !args ||
+              !args.includes('x-scening-restart')
+            ) {
+              const result: unknown = Reflect.apply(
+                target,
+                receiver,
+                parameters,
+              );
+              return result;
+            }
+            const applicationIndex = args.indexOf('-n') + 1;
+            writeFileSync(
+              file,
+              JSON.stringify({
+                execPath: args[applicationIndex],
+                args: args.slice(applicationIndex + 1),
+              }),
+            );
+            const result: unknown = Reflect.apply(target, receiver, [
+              command,
+              [...args, '--args', `--remote-debugging-port=${port}`],
+              options,
+            ]);
+            return result;
+          },
+        });
+        syncBuiltinESMExports();
+        return;
+      }
       const nativeRelaunch = app.relaunch.bind(app);
       app.relaunch = (options) => {
         writeFileSync(file, JSON.stringify(options));
@@ -271,7 +349,22 @@ try {
   const options = z
     .object({ execPath: z.string(), args: z.array(z.string()) })
     .parse(JSON.parse(await readFile(relaunchFile, 'utf8')));
-  assert.deepEqual(options, { execPath: executablePath, args: [] });
+  assert.deepEqual(
+    options,
+    process.platform === 'darwin'
+      ? {
+          execPath: publishedApp,
+          args: [
+            '--env',
+            `OBSERVER_PROJECT_ROOT=${temporary}`,
+            '--env',
+            `OBSERVER_CONFIG=${path.join(temporary, 'home/observer.yaml')}`,
+            '--env',
+            `OBSERVER_HOME=${path.join(temporary, 'home')}`,
+          ],
+        }
+      : { execPath: executablePath, args: [] },
+  );
   for (let attempt = 0; attempt < 100 && !reopenedBrowser; attempt++) {
     reopenedBrowser = await chromium
       .connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 1000 })
@@ -300,6 +393,11 @@ try {
   );
   assert.equal(loaded.status, 'current');
   assert.equal(loaded.running.buildId, second.buildId);
+  const after = await reopened.evaluate(() =>
+    window.observer?.readDay({ day: '2026-11-25', source: 'local' }),
+  );
+  assert.equal(after?.locations.configPath, snapshot?.locations.configPath);
+  assert.deepEqual(after?.issues, []);
   assert.equal(await reopened.locator('.local-build-notice').count(), 0);
   await reopened.screenshot({ path: path.join(pictures, 'restarted.png') });
   assert.deepEqual(errors, []);
@@ -312,7 +410,7 @@ try {
         noticeText,
         elapsedMs,
         pidUnchanged: true,
-        fixedApp: 'desktop/release/mac-arm64/x-scening.app',
+        fixedApp: 'desktop/release/dev/mac-arm64/x-scening.app',
         restartTargetCorrect: true,
         originalPid: processId,
         restartedPid: reopenedPid,

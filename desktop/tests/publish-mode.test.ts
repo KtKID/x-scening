@@ -79,20 +79,75 @@ await test('publish: ~、相对和绝对路径按配置位置解析，空路径�
   assert.throws(() => resolveConfiguredPath(config, '   ', '/user'));
 });
 
-await test('publish: dev沿用项目目录，读取期间保持用户目录零写入', () =>
+await test('指定 home 的配置优先，损坏时报告该文件', () =>
   fixture(async (root, user) => {
+    // 指定 home 后，项目模板缺失也能读取已存在的完整配置。
+    const home = path.join(user, 'chosen home');
+    await mkdir(home, { recursive: true });
+    const configPath = path.join(home, 'observer.yaml');
+    const content = 'home: .\nscreenshotDir: ./images\n';
+    await writeFile(configPath, content);
+    const source = path.join(root, 'absent-source');
+    for (const mode of ['dev', 'publish'] as const) {
+      const layout = await prepareRuntimePaths(
+        source,
+        mode,
+        undefined,
+        undefined,
+        user,
+        home,
+      );
+      assert.equal(layout.configPath, configPath);
+      assert.equal(
+        (await readLocalDay(source, '2026-11-25', configPath)).locations.home,
+        home,
+      );
+    }
+    await writeFile(configPath, 'home: [broken');
+    await assert.rejects(
+      prepareRuntimePaths(source, 'dev', undefined, undefined, user, home),
+      /observer\.yaml/,
+    );
+  }));
+
+await test('dev首次迁移个人配置，路径指向原位置，后续只读取 home 配置', () =>
+  fixture(async (root, user) => {
+    const legacy = path.join(root, 'observer_dev.yaml');
+    const original = (await readFile(path.join(root, 'observer.yaml'), 'utf8'))
+      .replace('home: ~/.scening', 'home: ./home')
+      .replace(
+        'screenshotDir: ~/.scening/snapshots',
+        'screenshotDir: ./data/snapshot-v1',
+      );
+    await writeFile(legacy, original);
     const layout = await prepareRuntimePaths(root, 'dev');
     assert.deepEqual(layout, {
-      configPath: path.join(root, 'observer_dev.yaml'),
+      configPath: path.join(root, 'home/observer.yaml'),
       cacheRoot: path.join(root, 'desktop/.cache'),
       logRoot: path.join(root, 'logs'),
     });
     const config = parseDocument(await readFile(layout.configPath, 'utf8'));
-    assert.equal(config.get('home'), './home');
-    assert.equal(config.get('screenshotDir'), './data/snapshot-v1');
+    assert.equal(config.get('home'), '.');
+    assert.equal(
+      resolveConfiguredPath(
+        layout.configPath,
+        String(config.get('screenshotDir')),
+      ),
+      path.join(root, 'data/snapshot-v1'),
+    );
+    assert.equal(
+      resolveConfiguredPath(
+        layout.configPath,
+        String(config.get('kmhLauncher')),
+      ),
+      path.join(root, 'desktop/.cache/kmh-runtime/kmh.mjs'),
+    );
+    assert.equal(await readFile(legacy, 'utf8'), original);
     const personal =
       '# 个人配置原文\nhome: ./private\nscreenshotDir: ./private-shots\n';
     await writeFile(layout.configPath, personal);
+    await rm(path.join(root, 'observer.yaml'));
+    await rm(path.join(root, 'observer.defaults_dev.yaml'));
     assert.deepEqual(await prepareRuntimePaths(root, 'dev'), layout);
     assert.equal(await readFile(layout.configPath, 'utf8'), personal);
     const explicit = await prepareRuntimePaths(
@@ -104,6 +159,27 @@ await test('publish: dev沿用项目目录，读取期间保持用户目录零�
     );
     assert.equal(explicit.configPath, path.join(user, 'custom.yaml'));
     await assert.rejects(readFile(path.join(user, '.scening/observer.yaml')));
+  }));
+
+await test('首次选定独立 home 时创建配置，并发启动保留首份完整内容', () =>
+  fixture(async (root, user) => {
+    const home = path.join(user, 'new home');
+    const launch = () =>
+      prepareRuntimePaths(root, 'dev', undefined, undefined, user, home);
+    const [first, second] = await Promise.all([launch(), launch()]);
+    assert.deepEqual(first, second);
+    assert.equal(first.configPath, path.join(home, 'observer.yaml'));
+    const snapshot = await readLocalDay(root, '2026-11-25', first.configPath);
+    assert.deepEqual(snapshot.issues, []);
+    assert.equal(snapshot.locations.home, home);
+    assert.equal(
+      snapshot.locations.screenshotDir,
+      path.join(home, 'snapshots'),
+    );
+    await assert.rejects(
+      prepareRuntimePaths(root, 'dev', undefined, undefined, user, ' '),
+      /路径应有内容/,
+    );
   }));
 
 await test('publish: 首次创建用户配置，保留参数和注释，缓存及日志位于用户数据根', () =>
@@ -227,6 +303,15 @@ await test('publish: 非法发布路径在创建配置前拒绝', () =>
   }));
 
 await test('构建目录在运行时定位，支持开发预览和固定目录的应用', () => {
+  // 当前 dev 产物比旧包多一层模式目录。
+  assert.equal(
+    resolveSourceRoot(
+      '/project/desktop/release/dev/mac-arm64/x-scening.app/Contents/Resources/app.asar/out/main',
+      true,
+      'darwin',
+    ),
+    '/project',
+  );
   assert.equal(
     resolveSourceRoot('/project/desktop/out/main', false, 'darwin'),
     '/project',

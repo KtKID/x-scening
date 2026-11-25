@@ -14,6 +14,7 @@ import {
 import { TaskTimelineQuerySchema } from '../shared/protocol';
 import type { TaskTimelineQuery, RuntimeSnapshot } from '../shared/protocol';
 import { withReason } from './diagnostics';
+import { readConfigDefaults } from './runtime-paths';
 
 type Reply = z.infer<typeof TimelineReadReplySchema>;
 const LocationSchema = z
@@ -156,11 +157,11 @@ export class TaskTimelineService {
     try {
       const value: unknown = parse(await readFile(this.configPath, 'utf8'));
       const configured = LocationSchema.parse(value);
-      const defaults: unknown = parse(
-        await readFile(path.join(this.runtimeRoot, 'observer.yaml'), 'utf8'),
-      );
       const policy =
-        configured.taskTimeline ?? LocationSchema.parse(defaults).taskTimeline;
+        configured.taskTimeline ??
+        LocationSchema.parse(
+          (await readConfigDefaults(this.runtimeRoot)).toJS(),
+        ).taskTimeline;
       if (!policy) throw new Error('缺少任务整理参数');
       const home = await realpath(
         resolveConfiguredPath(this.configPath, configured.home),

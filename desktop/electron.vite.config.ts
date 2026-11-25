@@ -6,21 +6,24 @@ import { readFileSync } from 'node:fs';
 import { LocalBuildInfoSchema } from './src/version-check/protocol';
 import { resolveBuildMode } from './src/runtime-mode';
 
+const mode = resolveBuildMode(process.env);
 const buildInfo = LocalBuildInfoSchema.parse(
   process.env.OBSERVER_LOCAL_BUILD_INFO
     ? JSON.parse(process.env.OBSERVER_LOCAL_BUILD_INFO)
-    : { buildId: randomUUID(), version, createdAt: new Date().toISOString() },
+    : {
+        buildId: randomUUID(),
+        version,
+        createdAt: new Date().toISOString(),
+        mode,
+      },
 );
-const mode = resolveBuildMode(process.env);
 
 export default defineConfig({
   main: {
     define: {
       __OBSERVER_RUNTIME_MODE__: JSON.stringify(mode),
-      __OBSERVER_PUBLISH_CONFIG__: JSON.stringify(
-        mode === 'publish'
-          ? readFileSync(new URL('../observer.yaml', import.meta.url), 'utf8')
-          : '',
+      __OBSERVER_DEFAULT_CONFIG__: JSON.stringify(
+        readFileSync(new URL('../observer.yaml', import.meta.url), 'utf8'),
       ),
       __OBSERVER_LOCAL_BUILD__: JSON.stringify(buildInfo),
     },

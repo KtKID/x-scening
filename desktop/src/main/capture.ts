@@ -15,6 +15,7 @@ import {
 } from '../shared/scening.generated';
 import { readCaptureStatus, runtimeControl } from './runtime-control';
 import { resolveConfiguredPath } from './config-paths';
+import { readConfigDefaults } from './runtime-paths';
 import type {
   CaptureMode,
   CaptureState,
@@ -119,21 +120,15 @@ export class CaptureController {
     let desktop = settings.desktop;
     let control = settings.control;
     if (!desktop || !control) {
-      const defaults = parseDocument(
-        await readFile(path.join(this.root, 'observer.yaml'), 'utf8'),
-        { uniqueKeys: true },
-      );
-      if (defaults.errors.length) throw new Error('项目默认配置读取失败');
+      const defaults = await readConfigDefaults(this.root);
       const defaultRaw: unknown = defaults.toJS();
       const defaultSettings = SettingsSchema.parse(defaultRaw);
       desktop ??= defaultSettings.desktop;
       control ??= defaultSettings.control;
       if (!desktop)
-        throw new Error(
-          '请在项目observer.yaml配置desktop.refreshIntervalSeconds',
-        );
+        throw new Error('请在当前配置补齐desktop.refreshIntervalSeconds');
     }
-    if (!control) throw new Error('项目observer.yaml缺少control配置');
+    if (!control) throw new Error('当前配置缺少control配置');
     this.interval = desktop.refreshIntervalSeconds;
     return {
       home: resolveConfiguredPath(this.configPath, settings.home),

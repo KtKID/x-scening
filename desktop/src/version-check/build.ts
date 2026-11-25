@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { resolveBuildMode } from '../runtime-mode';
-import { LOCAL_BUILD_MARKER, LocalBuildInfoSchema } from './protocol';
+import { localBuildMarkerPath, LocalBuildInfoSchema } from './protocol';
 import type { LocalBuildInfo } from './protocol';
 import { localClientPaths } from './paths';
 
@@ -91,9 +91,9 @@ export async function publishLocalBuild(
   const lock = await lockBuild(lockPath);
   const staging = path.join(cache, 'client-package-stage');
   const previous = path.join(cache, 'client-package-previous');
-  const target = localClientPaths(root);
-  const staged = localClientPaths(root, staging);
-  const backup = localClientPaths(root, previous);
+  const target = localClientPaths(root, validated.mode);
+  const staged = localClientPaths(root, validated.mode, staging);
+  const backup = localClientPaths(root, validated.mode, previous);
   try {
     await rm(staging, { recursive: true, force: true });
     await compile(validated);
@@ -148,7 +148,10 @@ export async function publishLocalBuild(
       }
       await rename(staged.payload, target.payload);
       promoted = true;
-      await writeMarker(path.join(root, LOCAL_BUILD_MARKER), validated);
+      await writeMarker(
+        path.join(root, localBuildMarkerPath(validated.mode)),
+        validated,
+      );
     } catch (error: unknown) {
       try {
         if (promoted)
@@ -243,6 +246,7 @@ async function buildLocalClient(): Promise<void> {
     buildId: randomUUID(),
     version,
     createdAt: new Date().toISOString(),
+    mode,
   });
   await publishLocalBuild(
     outputRoot,
@@ -296,7 +300,7 @@ async function buildLocalClient(): Promise<void> {
         process.env,
       );
       if (process.platform === 'darwin') {
-        const app = localClientPaths(root, output).app;
+        const app = localClientPaths(root, mode, output).app;
         // 包内依赖与Node在写成功标记前完成真实启动；资源复制遗漏在此阻止发布。
         const runtime = path.join(app, 'Contents/Resources/kmh-runtime');
         await readFile(
@@ -357,7 +361,7 @@ async function buildLocalClient(): Promise<void> {
       : undefined,
   );
   console.log(
-    `客户端已就绪：v${build.version} · ${mode} · ${localClientPaths(outputRoot).app}`,
+    `客户端已就绪：v${build.version} · ${mode} · ${localClientPaths(outputRoot, mode).app}`,
   );
 }
 

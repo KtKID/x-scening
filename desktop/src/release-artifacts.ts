@@ -207,7 +207,7 @@ async function main(): Promise<void> {
   checkReleaseTag(tag, VersionSchema.parse(metadata).version);
   const app = values.app
     ? path.resolve(values.app)
-    : localClientPaths(root).app;
+    : localClientPaths(root, 'publish').app;
   if (command === 'check-tag') console.log(`Release标签与源版本一致：${tag}`);
   else if (command === 'verify')
     console.log(JSON.stringify(await verifyMacRelease(app, tag), null, 2));

@@ -25,7 +25,7 @@ const targetName = path.basename(temporary);
 const target = path.join(targetParent, targetName);
 const day = localDay();
 const oldRoot = path.join(temporary, 'data/snapshot-v1');
-const configPath = path.join(temporary, 'observer_dev.yaml');
+const configPath = path.join(temporary, 'home/observer.yaml');
 const logPath = path.join(temporary, 'logs/x-scening.log');
 const appPath = process.env.SCENING_E2E_APP ?? desktop;
 const executable = path.join(
@@ -94,7 +94,7 @@ from scening import collector, permissions
 from scening.capture import Display
 
 class FixtureScreen:
-    def __init__(self, timeout): pass
+    def __init__(self, shutdown_timeout, refresh_interval, capture_timeout): pass
     def displays(self): return [Display(1, 0, 0, 160, 90)]
     def pointer(self): return (10, 10)
     def idle_seconds(self): return 0
@@ -125,7 +125,22 @@ runpy.run_path(${JSON.stringify(path.join(scening, 'observe_activity.py'))}, run
   page.on('pageerror', (error) => errors.push(error.message));
   await page.getByRole('switch', { name: '开启分析' }).click();
   await page.getByRole('button', { name: '开始截屏', exact: true }).click();
-  await page.getByRole('status').getByText('采集中', { exact: true }).waitFor();
+  try {
+    await page
+      .getByRole('status')
+      .getByText('采集中', { exact: true })
+      .waitFor({ timeout: 10000 });
+  } catch (error) {
+    const runtime = await page.evaluate(() => window.observer?.readRuntime());
+    const captureLog = await readFile(
+      path.join(temporary, 'desktop/.cache/capture.log'),
+      'utf8',
+    ).catch(() => '');
+    throw new Error(
+      `隔离采集启动失败 ${JSON.stringify(runtime)}\n${captureLog}`,
+      { cause: error },
+    );
+  }
   const oldImage = await waitFor(
     async () => (await files(oldRoot))[0],
     oldRoot,
@@ -160,7 +175,10 @@ runpy.run_path(${JSON.stringify(path.join(scening, 'observe_activity.py'))}, run
   await page.getByRole('button', { name: '设置', exact: true }).click();
   const field = page.getByLabel('截图保存目录', { exact: true });
   await field.waitFor();
-  assert.equal(await field.inputValue(), './data/snapshot-v1');
+  assert.equal(
+    path.resolve(path.dirname(configPath), await field.inputValue()),
+    oldRoot,
+  );
   const picker = page.getByRole('button', { name: '选择文件夹', exact: true });
   await picker.waitFor({ timeout: 4000 });
   const save = page.getByRole('button', { name: '保存', exact: true });
@@ -211,7 +229,7 @@ runpy.run_path(${JSON.stringify(path.join(scening, 'observe_activity.py'))}, run
   await page.getByRole('status').filter({ hasText: '设置已保存' }).waitFor();
   const saved = parseDocument(await readFile(configPath, 'utf8'));
   assert.equal(saved.get('screenshotDir'), target);
-  assert.equal(saved.get('home'), './home');
+  assert.equal(saved.get('home'), '.');
 
   const oldIndex = await readFile(path.join(oldRoot, day, 'index.json'));
   const newImage = await waitFor(async () => (await files(target))[0], target);

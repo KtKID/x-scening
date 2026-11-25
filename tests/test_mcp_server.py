@@ -158,9 +158,9 @@ class McpServerTests(unittest.TestCase):
     def test_t8_smoke_subprocess_stdio_chain(self):
         """真实子进程链路：initialize→通知→tools/list→两个tools/call，空日期不触发模型。"""
         self.write_summary_file(DAY_FIRST, [summary(DAY_FIRST, '10', '上午推进Observer。')])
-        config = ROOT / 'tmp/mcp-server/observer.yaml'
-        text = (ROOT / 'observer.yaml').read_text(encoding='utf-8')
-        config.write_text(text.replace('home: ./home', f'home: {self.home}'), encoding='utf-8')
+        # 给子进程传入同一份隔离配置，避免绑定公开模板的 home 默认写法。
+        config = self.home / 'observer.json'
+        config.write_text(self.config.model_dump_json(), encoding='utf-8')
         environment = dict(os.environ, PYTHONPATH=str(ROOT / 'src'))
         process = subprocess.Popen([sys.executable, '-B', '-m', 'scening.mcp_server', '--config', config],
                                    cwd=ROOT, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -350,9 +350,8 @@ class TaskAssociationTests(unittest.TestCase):
 
     def test_t14_smoke_subprocess_three_statuses(self):
         day = self.fixture(DAY_FIRST)
-        config = ROOT / 'tmp/mcp-server/observer-tasks.yaml'
-        text = (ROOT / 'observer.yaml').read_text(encoding='utf-8')
-        config.write_text(text.replace('home: ./home', f'home: {self.home}'), encoding='utf-8')
+        config = self.home / 'observer.json'
+        config.write_text(self.config.model_dump_json(), encoding='utf-8')
         environment = dict(os.environ, PYTHONPATH=str(ROOT / 'src'))
         process = subprocess.Popen([sys.executable, '-B', '-m', 'scening.mcp_server', '--config', config],
                                    cwd=ROOT, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
