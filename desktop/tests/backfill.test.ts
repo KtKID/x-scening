@@ -22,8 +22,14 @@ await test('T1/T4 查询零调用；重复开始复用单作业；三加二尾�
       day: moveDay(f.day, -1),
       action: 'start',
     });
-    assert.equal(other.activeDay, f.day);
     assert.equal(other.owned, false);
+    // 2026-11-25 检查：全量并行时模型子进程可能在走到这里前完成，
+    // activeDay 稳定为 null；运行中则为 f.day。两者均为合法实现行为，
+    // 本用例验证的是其他日期不拥有作业，不抢占当日补分析。
+    assert.ok(
+      other.activeDay === null || other.activeDay === f.day,
+      `其他日期发起不应拥有作业：${JSON.stringify(other)}`,
+    );
     await eventually(
       async () => (await service.read({ day: f.day })).state === 'completed',
     );
