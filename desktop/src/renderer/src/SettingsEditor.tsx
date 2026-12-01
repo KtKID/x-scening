@@ -280,6 +280,7 @@ export function SettingsEditor({
                             key === 'dailyReview.scheduledTime'
                               ? 'time'
                               : [
+                                    'analysis.keepComposite',
                                     'privacy.enabled',
                                     'privacy.ocrEnabled',
                                     'privacy.cardCheck',

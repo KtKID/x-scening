@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 import yaml
@@ -173,12 +174,105 @@ class PruneCompositesTest(unittest.TestCase):
         self.assertTrue(self.composite_complete.exists())
         self.assertTrue(self.orphan_old.exists())
 
+    def test_apply_rechecks_references_after_lock(self):
+        # 首次扫描后补分析刚提交了记录，两次扫描之间的孤儿拼图已变成唯一证据。
+        scan = prune_script.scan
+        def scan_then_publish(*args):
+            plan = scan(*args)
+            rows = json.loads(self.records_bytes)
+            rows.append({'screenshot': str(self.orphan_old.relative_to(self.home))})
+            self.records_path.write_text(json.dumps(rows))
+            return plan
+        with patch.object(prune_script, 'scan', side_effect=scan_then_publish):
+            code, _ = self.run_cli('prune', '--apply')
+        self.assertEqual(code, 0)
+        self.assertTrue(self.orphan_old.exists())
+        self.assertFalse(self.composite_complete.exists())
+
+    def test_damaged_record_at_lock_recheck_stops_every_deletion(self):
+        # 首次清单有效，执行前的第二次核实失败，同批的正常文件也应保留。
+        scan = prune_script.scan
+        def scan_then_damage(*args):
+            plan = scan(*args)
+            self.records_path.write_text('[{')
+            return plan
+        with patch.object(prune_script, 'scan', side_effect=scan_then_damage):
+            code, _ = self.run_cli('prune', '--apply')
+        self.assertEqual(code, 2)
+        self.assertTrue(self.composite_complete.exists())
+        self.assertTrue(self.orphan_old.exists())
+
+    def test_flat_orphan_and_already_removed_file(self):
+        # 兼容无日期的旧平铺目录，同时覆盖执行时文件已由其他清理者移走的情况。
+        flat = self.analysis.parent / 'old_batch.jpg'
+        flat.write_bytes(self.orphan_old.read_bytes())
+        os.utime(flat, (1, 1))
+        unlink = Path.unlink
+        def concurrent_unlink(path):
+            if path == self.orphan_old.resolve():
+                unlink(path)
+            return unlink(path)
+        with patch.object(Path, 'unlink', concurrent_unlink):
+            code, _ = self.run_cli('prune', '--apply')
+        self.assertEqual(code, 0)
+        self.assertFalse(flat.exists())
+        self.assertFalse(self.orphan_old.exists())
+
     def test_list_writes_details(self):
         listing = Path(self.temporary.name) / 'list.json'
         self.run_cli('prune', '--list', str(listing))
         data = json.loads(listing.read_text(encoding='utf-8'))
-        self.assertEqual(data['deletable'][DAY], [str(self.composite_complete)])
-        self.assertEqual(data['orphans'][DAY], [str(self.orphan_old)])
+        # macOS 的临时目录有两种等价路径；清单应定位到同一张图。
+        self.assertEqual(data['deletable'][DAY], [str(self.composite_complete.resolve())])
+        self.assertEqual(data['orphans'][DAY], [str(self.orphan_old.resolve())])
+
+    def test_before_counts_and_deletes_only_earlier_date_directories(self):
+        # 截止日前一天、当天、后一天及无日期的目录都放入足龄孤儿图，核对统计和删除的边界。
+        old = time.time() - 3 * 3600
+        images = []
+        for day in ('2026-11-24', '2026-11-25', '2026-11-26', 'legacy'):
+            image = self.home / 'analysis' / day / 'old_batch.jpg'
+            image.parent.mkdir()
+            image.write_bytes(self.orphan_old.read_bytes())
+            os.utime(image, (old, old))
+            images.append(image)
+        listing = self.home.parent / 'plan.json'
+        args = ('prune', '--before', '2026-11-25')
+        code, _ = self.run_cli(*args, '--list', str(listing))
+        self.assertEqual(code, 0)
+        plan = json.loads(listing.read_text())
+        self.assertEqual(plan['orphans'], {'2026-11-24': [str(images[0].resolve())]})
+        self.assertTrue(all(image.exists() for image in images))
+        code, _ = self.run_cli(*args, '--apply')
+        self.assertEqual(code, 0)
+        self.assertFalse(images[0].exists())
+        self.assertTrue(all(image.exists() for image in images[1:]))
+        self.assertTrue(self.orphan_old.exists())
+
+    def test_bad_records_stop_prune(self):
+        # 截断另一日的记录也会漏掉跨日引用。即使已有可删项，也必须在第一次删除前退出。
+        bad = self.records_path.with_name('2026-11-29.json')
+        listing = self.home.parent / 'plan.json'
+        old = time.time() - 3 * 3600
+        os.utime(self.composite_legacy, (old, old))
+        before = {p: p.read_bytes() for p in self.analysis.iterdir()}
+        for content in ('[{', '{}', '[null]', b'\xff'):
+            bad.write_bytes(content.encode() if isinstance(content, str) else content)
+            for mode in ((), ('--apply',)):
+                with self.subTest(content=content, mode=mode):
+                    code, output = self.run_cli('prune', *mode, '--list', str(listing))
+                    self.assertEqual(code, 2)
+                    self.assertIn(bad.name, output)
+                    self.assertFalse(listing.exists())
+                    self.assertEqual({p: p.read_bytes() for p in self.analysis.iterdir()}, before)
+
+    def test_missing_records_directory_stops_prune(self):
+        # 记录目录丢失时，旧孤儿图与仅存的历史证据无法区分。
+        self.records_path.parent.rename(self.home / 'old-records')
+        code, output = self.run_cli('prune', '--apply')
+        self.assertEqual(code, 2)
+        self.assertIn('records', output)
+        self.assertTrue(self.orphan_old.exists())
 
     def test_rebuild_writes_outside_home(self):
         out = Path(self.temporary.name) / 'rebuilt'

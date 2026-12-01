@@ -27,9 +27,11 @@ class DesktopCaptureTests(unittest.TestCase):
             config = load_config().with_overrides(home=home, screenshotDir=home / 'pictures')
             values=config.model_dump()
             values['scening']['observationIntervalSeconds']=.01
+            values['analysis']['keepComposite'] = False
             config=config.model_validate(values).with_overrides(sampleIntervalSeconds=.001)
             backend = Backend()
             collectors = []
+            inputs = []
             def factory(settings, **kwargs):
                 """创建真实线程、选图和保存链，仅替换系统取屏。"""
                 source = SensingCollector(settings, backend=backend, app_provider=lambda: ('Test', 'test.app'))
@@ -39,6 +41,10 @@ class DesktopCaptureTests(unittest.TestCase):
             class Model:
                 def analyze(self, image, frames=None):
                     """停止后等真实生产线程退出，再返回当前候选分析结果。"""
+                    # 取消前核实拼图和本批三张输入，收尾后逐张核实原图。
+                    case.assertTrue(Path(image).is_file())
+                    inputs.extend((home / 'pictures').glob('????-??-??/*.jpg'))
+                    case.assertEqual(len(frames), config.analysis.batchSize)
                     os.kill(os.getpid(), signal.SIGTERM)
                     source = collectors[0]
                     case.assertTrue(source._stop.is_set())
@@ -52,8 +58,9 @@ class DesktopCaptureTests(unittest.TestCase):
                 self.assertEqual(activity.run_activity(config=config), 0)
             paths = list((home / 'records').glob('*.json'))
             self.assertEqual(paths, [])
-            self.assertTrue(list((home / 'pictures').glob('????-??-??/*.jpg')))
-            self.assertTrue(list((home / 'analysis').rglob('*.jpg')))
+            self.assertGreaterEqual(len(inputs), config.analysis.batchSize)
+            self.assertTrue(all(path.is_file() for path in inputs))
+            self.assertFalse(list((home / 'analysis').rglob('*.jpg')))
             self.assertIn('cancelled', (home / 'events.log').read_text())
             self.assertTrue(backend.closed)
 

@@ -64,8 +64,9 @@ sequenceDiagram
 ```sh
 # 只统计（默认）：可删、孤儿、保留三类的数量与体积；--list 输出明细
 PYTHONPATH=src .venv/bin/python -B scripts/prune_composites.py prune --list tmp/composites-plan.json
-# 确认后执行删除
-PYTHONPATH=src .venv/bin/python -B scripts/prune_composites.py prune --apply
+# 指定日期范围，统计和执行使用相同参数。此例处理到 11 月 24 日。
+PYTHONPATH=src .venv/bin/python -B scripts/prune_composites.py prune --before 2026-11-25 --list tmp/composites-before-1125.json
+PYTHONPATH=src .venv/bin/python -B scripts/prune_composites.py prune --before 2026-11-25 --apply
 # 需要拼图时（如模型验收）按原图重建某天，输出到 tmp，不写回 home
 PYTHONPATH=src .venv/bin/python -B scripts/prune_composites.py rebuild --day 2026-11-30
 ```
@@ -78,7 +79,9 @@ publish 安装加 `--config <observer-home>/observer.yaml`。分类规则：
 | 孤儿 | 没有记录引用，且修改时间早于 `--min-age-minutes`（默认 60） | `--apply` 时删除 |
 | 保留 | 被没有 `frames` 的旧记录引用，或原图有缺失 | 不删除，拼图是唯一图片证据 |
 
-执行删除时逐日取得与实时分析、补分析相同的同日锁；某天正在分析时跳过该天并在结尾列出。脚本不修改记录、原图、`frames` 与索引。删除不可恢复，请先看统计结果再加 `--apply`。
+发现拼图目录后，统计与删除都会完整读取活动记录。目录读取失败、JSON 损坏或列表含无效条目时，脚本列出出错位置，返回退出码 2。已有清单文件保留，须以本次成功统计为准。
+
+`--before YYYY-MM-DD` 按拼图所在日期目录筛选，截止日当天及之后、旧平铺目录均保留。执行删除时尝试取得候选日期的同日分析锁，忙碌日期跳过。脚本在锁内再次核对记录和原图，只删除两次清单都允许的图片。先保存 `records/*.json` 的 SHA-256，执行后核对并用同一日期范围复扫。
 
 ## 验证记录
 
@@ -86,4 +89,5 @@ publish 安装加 `--config <observer-home>/observer.yaml`。分类规则：
 | --- | --- | --- | --- |
 | 2026-12-01 | 测试（Linux，macOS 依赖以导入桩代替） | `tests/test_analysis_batch.py` 新增 t13～t16；`tests/test_prune_composites.py` 共 9 项 | 成功后删除且模型读到完整拼图、记录引用不变、原图保留；失败批与重试不留拼图；删除失败只写日志；true 保持旧行为；旧配置缺项补齐；清理脚本分类、只统计、执行删除、同日锁跳过、明细与重建；补分析删除在日志目录缺失时不中断。既有用例中回读拼图内容的改为显式 `keepComposite: true`。逐模块对比改动前基线，无新增失败（基线中依赖 Quartz/Vision 的失败保持原样）。 |
 | 2026-12-01 | 静态检查（Linux） | 桌面端 | 契约由 `generate-contracts.mjs` 重新生成；改动文件通过 TypeScript 语法检查与 prettier。项目依赖无法在沙箱安装，`npm run check`、`npm test`（含新增的 `multi-task.test.ts` 拼图回退用例与 `settings.test.ts` 全字段用例）待 macOS 执行。 |
-| 待执行 | 真实运行（macOS） | 开启分析运行一段时间 | 核对 `home/analysis` 不再增长、日志出现 `released`、详情页整组截图显示图1与说明；运行 `prune` 统计后确认 `--apply`。 |
+| 2026-12-01 | macOS 0.2.32 dev | 真实客户端与本机模型 | 默认模式连续 602 秒产生 7 条活动，停止后当天派生拼图为 0。新卡片可查看全部三张原图；历史卡片的整组图与原文件一致。打开“保留分析拼图”保存后重启采集，下一批记录提交、拼图保留。 |
+| 2026-12-01 | 回归与清理 | 旧配置开关、清理范围、读取失败及锁内复核 | Python 367 项通过、3 项跳过，桌面 128 项通过。截止日期、保护唯一证据与锁内复核见[脚本测试](../../tests/test_prune_composites.py)，设置保存与 YAML 回读见[桌面端到端测试](../../desktop/tests/electron.e2e.ts)。 |

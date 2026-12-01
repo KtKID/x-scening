@@ -1,9 +1,17 @@
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { localDay } from '../src/shared/protocol';
+import { parseDocument } from 'yaml';
 
 const desktop = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const root = path.dirname(desktop);
@@ -13,15 +21,27 @@ await mkdir(path.join(root, 'reports/default-local-20261029'), {
   recursive: true,
 });
 const temporary = await mkdtemp(path.join(evidence, 'e2e-home-'));
+// 保存表单经真实 Python 模型校验；数据使用隔离目录，解释器和源码复用项目版本。
+for (const directory of ['.venv', 'src'])
+  await symlink(
+    path.join(root, directory),
+    path.join(temporary, directory),
+    'junction',
+  );
 const home = path.join(temporary, 'home');
 const day = localDay();
 await mkdir(path.join(home, 'records'), { recursive: true });
 await mkdir(path.join(home, 'summaries'), { recursive: true });
 await mkdir(path.join(home, 'images'), { recursive: true });
-await writeFile(
-  path.join(temporary, 'observer.yaml'),
-  'home: ./home\nscreenshotDir: ./snapshots\n',
+// 按真实旧版配置启动，验证新增开关的默认值及写盘行为。
+const configPath = path.join(home, 'observer.yaml');
+const config = parseDocument(
+  await readFile(path.join(root, 'observer.yaml'), 'utf8'),
 );
+config.set('home', '.');
+config.set('screenshotDir', './snapshots');
+config.deleteIn(['analysis', 'keepComposite']);
+await writeFile(configPath, config.toString());
 const target = path.join(home, `records/${day}.json`);
 const row = {
   start: `${day}T09:00:00+08:00`,
@@ -88,6 +108,29 @@ try {
     observed: '启动默认本地记录，读取2条隔离文件活动；真实列表保留原文。',
   });
   await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page
+    .locator('.settings-group summary')
+    .filter({ hasText: '分析与总结' })
+    .click();
+  const keepComposite = page.getByRole('checkbox', { name: '保留分析拼图' });
+  assert.equal(await keepComposite.isChecked(), false);
+  await keepComposite.check();
+  await page
+    .locator('.settings-editor')
+    .getByRole('button', { name: '保存', exact: true })
+    .click();
+  await page.getByText('设置已保存。', { exact: false }).first().waitFor();
+  assert.equal(
+    parseDocument(await readFile(configPath, 'utf8')).getIn([
+      'analysis',
+      'keepComposite',
+    ]),
+    true,
+  );
+  results.push({
+    id: '保留分析拼图',
+    observed: '旧配置默认关闭，勾选并保存后从 YAML 回读到布尔值 true。',
+  });
   await page.getByRole('button', { name: /测试预览.*使用标有/ }).click();
   const cards = page.getByTestId('activity-card');
   assert.equal(await cards.count(), 5);
@@ -198,9 +241,7 @@ try {
     firstBox && secondBox && secondBox.y >= firstBox.y + firstBox.height,
   );
   await cards.first().click();
-  await page
-    .getByRole('img', { name: '活动对应的原始截图', exact: true })
-    .waitFor();
+  await page.getByRole('img', { name: '本组分析截图', exact: true }).waitFor();
   await page.waitForFunction(() => {
     const image = document.querySelector('.screenshot-box img');
     return (

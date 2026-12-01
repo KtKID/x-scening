@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from contextlib import nullcontext
+from contextlib import ExitStack
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 import json
 from pathlib import Path
 import sys
@@ -47,6 +47,10 @@ class Plan:
     orphans: Dict[str, List[Path]] = field(default_factory=lambda: defaultdict(list))
     problems: List[str] = field(default_factory=list)
 
+    def candidates(self) -> set[Path]:
+        """返回本次核实为可删的路径，供锁内取两次结果的交集。"""
+        return {p for groups in (self.deletable, self.orphans) for paths in groups.values() for p in paths}
+
 
 def resolve(home: Path, reference: str) -> Path:
     """记录中的图片引用：绝对路径原样使用，相对路径以 home 为基准。"""
@@ -55,30 +59,39 @@ def resolve(home: Path, reference: str) -> Path:
 
 
 def read_records(home: Path, problems: List[str]) -> List[dict]:
-    """只读 home/records/*.json；无法解析的文件记入问题并跳过，原文件保持不变。"""
+    """读取全部活动记录，将目录读取失败、损坏文件和无效行报给调用方。"""
     rows: List[dict] = []
-    for path in sorted((home / 'records').glob('*.json')):
+    directory = home / 'records'
+    try:
+        paths = sorted(path for path in directory.iterdir() if path.suffix == '.json')
+    except OSError as error:
+        problems.append(f'记录目录无法读取：{directory}（{error}）')
+        return rows
+    for path in paths:
         try:
             data = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError) as error:
-            problems.append(f'记录无法读取，已跳过：{path.name}（{error}）')
+            problems.append(f'记录无法读取：{path.name}（{error}）')
             continue
-        if isinstance(data, list):
-            rows.extend(item for item in data if isinstance(item, dict))
-        else:
-            problems.append(f'记录格式不是列表，已跳过：{path.name}')
+        if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+            problems.append(f'记录格式错误，期望活动对象列表：{path.name}')
+            continue
+        rows.extend(data)
     return rows
 
 
-def scan(home: Path, min_age_minutes: float) -> Plan:
-    """按删除规则对 home/analysis 下的拼图分类；只读，不删除任何文件。"""
+def scan(home: Path, min_age_minutes: float, before: Optional[date] = None) -> Plan:
+    """按引用分类拼图；指定 before 时只统计严格早于该日的直属日期目录。"""
     plan = Plan()
     analysis = (home / 'analysis').resolve()
     if not analysis.is_dir():
         return plan
     keep: set = set()
     removable: set = set()
-    for record in read_records(home, plan.problems):
+    records = read_records(home, plan.problems)
+    if plan.problems:
+        return plan
+    for record in records:
         targets = {resolve(home, record[key]).resolve() for key in ('screenshot', 'mini')
                    if isinstance(record.get(key), str) and record[key].strip()}
         frames = record.get('frames') or []
@@ -89,8 +102,15 @@ def scan(home: Path, min_age_minutes: float) -> Plan:
     removable -= keep  # 任一记录仍需要它作为唯一图片时保留
     cutoff = time.time() - min_age_minutes * 60
     for path in sorted(analysis.rglob('*.jpg')):
-        resolved = path.resolve()
         day = path.parent.name
+        if before is not None:
+            try:
+                folder_date = date.fromisoformat(day)
+            except ValueError:
+                continue
+            if path.parent.parent != analysis or folder_date.isoformat() != day or folder_date >= before:
+                continue
+        resolved = path.resolve()
         if resolved in keep:
             plan.kept[day].append(path)
         elif resolved in removable:
@@ -108,14 +128,23 @@ def count(groups: Dict[str, List[Path]]) -> int:
     return sum(len(paths) for paths in groups.values())
 
 
-def prune(config, apply: bool, min_age_minutes: float, list_path: Optional[Path]) -> int:
-    """统计并（--apply 时）删除可删与孤儿拼图；返回退出码。"""
-    from scening.screenshot_queue import analysis_lock
-
-    home = Path(config.home)
-    plan = scan(home, min_age_minutes)
+def report_problems(plan: Plan) -> int:
+    """将记录读取问题逐一打印，并返回失败退出码。"""
     for problem in plan.problems:
         print(f'[问题] {problem}')
+    print('无法核对所有记录的图片引用，清理已中止。')
+    return 2
+
+
+def prune(config, apply: bool, min_age_minutes: float, list_path: Optional[Path], before: Optional[date] = None) -> int:
+    """统计并（--apply 时）删除可删与孤儿拼图；返回退出码。"""
+    from scening.screenshot_queue import analysis_lock
+    from scening.task_store import day_key
+
+    home = Path(config.home)
+    plan = scan(home, min_age_minutes, before)
+    if plan.problems:
+        return report_problems(plan)
     print(f'home：{home}')
     print(f'可删（记录有 frames 且原图齐全）：{count(plan.deletable)} 张，{size_mb(plan.deletable):.1f} MB')
     print(f'孤儿（无记录引用，早于 {min_age_minutes:g} 分钟）：{count(plan.orphans)} 张，{size_mb(plan.orphans):.1f} MB')
@@ -131,25 +160,28 @@ def prune(config, apply: bool, min_age_minutes: float, list_path: Optional[Path]
         return 0
     removed = freed = 0
     busy: List[str] = []
-    for day in sorted(set(plan.deletable) | set(plan.orphans)):
-        try:
-            is_day = datetime.strptime(day, '%Y-%m-%d').strftime('%Y-%m-%d') == day
-        except ValueError:
-            is_day = False
-        lock = analysis_lock(config, day, wait=False) if is_day else None
-        # 目录名不是日期（旧平铺目录）时没有同日锁可取，直接处理
-        with (lock if lock is not None else nullcontext(True)) as acquired:
-            if acquired is False:
+    with ExitStack() as locks:
+        for day in sorted(set(plan.deletable) | set(plan.orphans)):
+            try:
+                day_key(day)
+            except ValueError:
+                continue  # 兼容旧平铺目录，它没有对应的同日锁。
+            if not locks.enter_context(analysis_lock(config, day, wait=False)):
                 busy.append(day)
+        # 扫描到拿锁之间，补分析可能已为孤儿写入记录。只处理两次都核实的路径。
+        checked = scan(home, min_age_minutes, before)
+        if checked.problems:
+            return report_problems(checked)
+        for path in sorted(plan.candidates() & checked.candidates()):
+            if path.parent.name in busy:
                 continue
-            for path in plan.deletable.get(day, []) + plan.orphans.get(day, []):
-                try:
-                    size = path.stat().st_size
-                    path.unlink()
-                except FileNotFoundError:
-                    continue
-                removed += 1
-                freed += size
+            try:
+                size = path.stat().st_size
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            removed += 1
+            freed += size
     print(f'已删除 {removed} 张，释放 {freed / 1024 / 1024:.1f} MB。')
     if busy:
         print(f'以下日期正在分析，已跳过，稍后重跑：{"、".join(busy)}')
@@ -200,6 +232,7 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest='command', required=True)
     p_prune = commands.add_parser('prune', help='统计并可删除历史/孤儿拼图（默认只统计）')
     p_prune.add_argument('--apply', action='store_true', help='执行删除；不加时只统计')
+    p_prune.add_argument('--before', type=date.fromisoformat, help='仅处理此日期之前的拼图目录，YYYY-MM-DD；不含当天')
     p_prune.add_argument('--min-age-minutes', type=float, default=60.0, help='孤儿拼图的最小年龄，分钟')
     p_prune.add_argument('--list', type=Path, help='把三类明细写入该 JSON 文件')
     p_rebuild = commands.add_parser('rebuild', help='按原图重建某天拼图到独立目录')
@@ -210,7 +243,7 @@ def main(argv=None) -> int:
     if args.command == 'prune':
         if args.min_age_minutes < 0:
             parser.error('--min-age-minutes 不能为负数')
-        return prune(config, args.apply, args.min_age_minutes, args.list)
+        return prune(config, args.apply, args.min_age_minutes, args.list, args.before)
     return rebuild(config, args.day, args.out)
 
 
