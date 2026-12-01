@@ -115,7 +115,9 @@ breaks = [dict(kind='point', at=f'{day}T10:20:20+08:00', runId='fixture', reason
   );
   const taskBefore = await readFile(taskPath);
   const app = await electron.launch({
-    args: [appEntry],
+    ...(process.env.TASK_LINE_EXECUTABLE
+      ? { executablePath: process.env.TASK_LINE_EXECUTABLE }
+      : { args: [appEntry] }),
     env: {
       ...process.env,
       OBSERVER_PROJECT_ROOT: temp,
@@ -254,6 +256,80 @@ breaks = [dict(kind='point', at=f'{day}T10:20:20+08:00', runId='fixture', reason
     assert.equal(await readFile(recordPath, 'utf8'), JSON.stringify(rows));
     assert.deepEqual(errors, []);
     console.log('TL03 通过 · 刷新、切日、窄窗、原文件只读与页面异常检查');
+    // 只固定后台整理状态；日期、任务投影、页面切换和应用布局都走客户端原入口。
+    const reply = await page.evaluate((day) => {
+      if (!window.observer) throw new Error('缺少桌面数据入口');
+      return window.observer.readTaskTimeline({
+        day,
+        source: 'local',
+        refreshReason: 'manual',
+        expectedSourceRevision: '',
+      });
+    }, day);
+    await app.evaluate(({ ipcMain }, reply) => {
+      ipcMain.removeHandler('observer:task-timeline');
+      ipcMain.handle('observer:task-timeline', () => ({
+        ...reply,
+        organizing: 'running',
+      }));
+    }, reply);
+    await page.getByRole('button', { name: '刷新记录', exact: true }).click();
+    const notice = page.getByText('正在关联当天任务，已有记录可继续查看。', {
+      exact: true,
+    });
+    await notice.waitFor();
+    const textLeft = (element: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect().left;
+    };
+    for (const width of [1800, 1200, 850]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const [tab, title] of [
+        [timeline, '今天推进的事情'],
+        [taskLine, '按任务查看当天进展'],
+      ] as const) {
+        await tab.click();
+        const heading = page.getByRole('heading', { name: title });
+        const offset =
+          (await notice.evaluate(textLeft)) -
+          (await heading.evaluate(textLeft));
+        assert.ok(
+          Math.abs(offset) <= 1,
+          `${width}px ${title}：提示与标题左缘相差 ${offset}px`,
+        );
+        if (evidence && tab === timeline && width === 1800) {
+          const box = await notice.boundingBox();
+          assert.ok(box);
+          await page.screenshot({
+            path: path.join(evidence, 'association-notice.png'),
+            clip: { x: box.x - 18, y: box.y - 4, width: 570, height: 182 },
+          });
+        }
+      }
+    }
+    console.log(
+      'TL05 通过 · 宽、中、窄窗口的关联提示与时间线、任务线标题左缘一致',
+    );
+    // 首次关联尚无任务时，提示跟随普通活动列表的内边距。
+    await app.evaluate(({ ipcMain }, reply) => {
+      ipcMain.removeHandler('observer:task-timeline');
+      ipcMain.handle('observer:task-timeline', () => ({
+        ...reply,
+        organizing: 'running',
+        view: null,
+      }));
+    }, reply);
+    await timeline.click();
+    await page.getByRole('button', { name: '刷新记录', exact: true }).click();
+    const firstHour = page.locator('.timeline-hour .hour-label').first();
+    await firstHour.waitFor();
+    assert.ok(
+      Math.abs(
+        (await notice.evaluate(textLeft)) -
+          (await firstHour.evaluate(textLeft)),
+      ) <= 1,
+    );
     if (coverage) {
       await writeFile(
         coverage,

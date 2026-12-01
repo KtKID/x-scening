@@ -2356,6 +2356,11 @@ button:disabled {
 .task-line {
   padding: 12px 24px 32px;
 }
+/* 提示沿用当前正文的栏宽和水平留白，纵向仍只占一行文字的高度。 */
+.association-notice {
+  margin-block: 0;
+  padding-block: 0;
+}
 .task-line-task {
   margin-bottom: 14px;
   border: 1px solid var(--rule);

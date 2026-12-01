@@ -899,7 +899,18 @@ export function App() {
           )}
           {(page === 'timeline' || page === 'task-line') &&
             currentTaskReply?.organizing === 'running' && (
-              <p className="muted">正在关联当天任务，已有记录可继续查看。</p>
+              <p
+                role="status"
+                className={`muted association-notice ${
+                  page === 'task-line'
+                    ? 'task-timeline task-line'
+                    : taskView?.tasks.length
+                      ? 'task-timeline'
+                      : 'timeline'
+                }`}
+              >
+                正在关联当天任务，已有记录可继续查看。
+              </p>
             )}
           {(page === 'timeline' || page === 'task-line') &&
             currentTaskReply?.issues.map((issue) => (
