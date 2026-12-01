@@ -10,13 +10,14 @@ import threading
 from uuid import uuid4
 
 from scening.activity_memory import ActivityMemory, EVENT_LIST, captured_app_names, observation_fields, observation_text
-from scening.analysis_batch import compose_batch, frame_metadata
+from scening.analysis_batch import compose_batch, frame_metadata, release_composite
 from scening.kmh_interpreter import KMHInterpreter
 from scening.observation_generated import ObservationResult
 from scening.observer_config import load_config
 from scening.runtime_control import AnalysisCancelled, SignalCancellation
 from scening.screenshot_index import rebuild_day
 from scening.screenshot_queue import analysis_lock, legacy_samples, load_analysis_frame, pending_images
+from scening.runtime_logging import log_event
 from scening.task_store import day_key
 
 
@@ -135,6 +136,7 @@ def backfill_day(config, day, *, interpreter=None, cancel_event=None, on_progres
                         publish()
                         continue
                     frames.sort(key=lambda frame: frame.evidence.capturedAt)
+                    collage = None
                     try:
                         if event.is_set():
                             raise AnalysisCancelled('补分析已取消')
@@ -176,6 +178,9 @@ def backfill_day(config, day, *, interpreter=None, cancel_event=None, on_progres
                         result['errors'].append({'files': [item['file'] for item in fresh], 'error': f'{type(error).__name__}：{error}'})
                         if '原始报告前缀已变化' in str(error):
                             raise
+                    finally:
+                        if collage is not None:
+                            _release(collage, config.analysis)
                     publish()
             result['state'] = 'cancelled' if event.is_set() else 'completed'
         except AnalysisCancelled:
@@ -191,6 +196,23 @@ def backfill_day(config, day, *, interpreter=None, cancel_event=None, on_progres
             result['state'] = 'partial'
             publish()
         return result
+
+
+def _release(collage, settings):
+    """补分析一批结束后按analysis.keepComposite删除拼图；删除失败只写日志，不计入补分析错误。
+
+    补分析CLI不初始化项目logs，日志按尽力写入：日志不可写时静默跳过，不中断补分析。
+    """
+    try:
+        removed = release_composite(collage, settings)
+        event = None if removed is None else {'stage': 'analysis_batch', 'result': 'released', 'screenshot': str(removed)}
+    except OSError as error:
+        event = {'stage': 'analysis_batch', 'result': 'release_failed', 'screenshot': str(collage.original), 'message': str(error)}
+    if event is not None:
+        try:
+            log_event(event)
+        except OSError:
+            pass
 
 
 def main():

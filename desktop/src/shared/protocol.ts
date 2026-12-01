@@ -152,6 +152,7 @@ export const ImageResultSchema = z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('ready'),
     dataUrl: z.string().startsWith('data:image/'),
+    note: z.string().optional(),
   }),
   z.strictObject({ status: z.literal('missing'), message: z.string() }),
 ]);

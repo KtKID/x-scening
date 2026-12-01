@@ -123,6 +123,11 @@ export const settingGroups = [
       ],
       ['analysis.maxRetries', '批次重试次数', '现有截图分析自动重试上限。'],
       [
+        'analysis.keepComposite',
+        '保留分析拼图',
+        '关闭时每批分析结束后删除拼图，详情“整组截图”改为显示图1原图。',
+      ],
+      [
         'analysisMaxChars',
         '活动分析字数',
         '正整数，向模型提出的最大中文字数要求。',

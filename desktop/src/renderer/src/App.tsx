@@ -1602,6 +1602,9 @@ function Details({
           </div>
         )}
       </div>
+      {image?.status === 'ready' && image.note ? (
+        <p className="image-note">{image.note}</p>
+      ) : null}
       <section className="detail-analysis">
         <h3>活动记录</h3>
         <p>{activity.analysis}</p>

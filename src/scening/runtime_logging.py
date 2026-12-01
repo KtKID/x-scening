@@ -43,6 +43,10 @@ def format_console_event(entry: dict) -> str:
         messages = [f"未满批原图已保留：{entry.get('pendingCount')}/{entry.get('batchSize')}；{entry.get('message')}"]
     elif stage == "analysis_batch" and result == "saved":
         messages = [f"{entry.get('frameCount')} 帧拼图已保存：{entry.get('screenshot')}；尺寸 {entry.get('size')}"]
+    elif stage == "analysis_batch" and result == "released":
+        messages = [f"拼图已按配置删除：{entry.get('screenshot')}"]
+    elif stage == "analysis_batch" and result == "release_failed":
+        messages = [f"拼图删除失败，原图与记录不受影响：{entry.get('screenshot')}；{entry.get('message')}"]
     elif stage == "activity" and result == "appended":
         messages = [f"KMH 分析完成，记录已保存：{entry.get('records')}"]
     elif stage == "activity" and result == "extended":

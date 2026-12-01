@@ -90,3 +90,24 @@ def compose_batch(frames, home, settings, *, allow_partial=False):
             image.close()
         if canvas is not None:
             canvas.close()
+
+
+def release_composite(collage, settings):
+    """按analysis.keepComposite处理一批分析结束后的派生拼图。
+
+    参数：collage为compose_batch返回的PreparedImage（original与mini同指拼图）；
+    settings为AnalysisConfig。keepComposite为true时不做任何事。
+    返回：实际删除的拼图路径；保留或文件已不存在时返回None。
+    调用时机：模型调用与记录提交结束之后，无论成功或失败。失败批的重试会重新拼图，
+    旧拼图不再被任何流程读取；成功记录仍引用原路径，详情页按frames回退显示原图。
+    异常：删除失败（如权限）上抛OSError，由调用方写日志；原图与记录保持不变。
+    副作用：只删除home/analysis下这一张派生JPEG。
+    """
+    if settings.keepComposite:
+        return None
+    path=Path(collage.original)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return None
+    return path

@@ -74,6 +74,10 @@ analysis:
   retryIntervalSeconds: 10
   # 同批失败后的自动重试次数上限，非负整数；耗尽后队列blocked，需重新开启分析或手动补齐失败批，0表示失败一次即blocked。
   maxRetries: 3
+  # 是否长期保留派生拼图；布尔值。false时每批分析结束后删除拼图（成功或失败都删，重试会重新拼），
+  # 活动记录照常引用原拼图路径，详情页“整组截图”改为显示图1原图，三张原图与frames保持不变；
+  # 需要时可用 scripts/prune_composites.py rebuild 按原图重建。true保留旧行为。修改后重启生效。
+  keepComposite: false
 
 # 活动总结提示词要求的最大中文字数，须为正整数。该值用于向模型提出篇幅要求，返回正文完整保存。修改后重启生效。
 summaryMaxChars: 200

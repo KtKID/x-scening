@@ -22,6 +22,11 @@ from scening_fixtures import PreparedSource
 AT = datetime(2026, 10, 28, 12, tzinfo=timezone(timedelta(hours=8)))
 
 
+def keep_composite(config, keep):
+    """返回只改analysis.keepComposite的配置快照，其余字段保持。"""
+    return config.model_copy(update={'analysis': config.analysis.model_copy(update={'keepComposite': keep})})
+
+
 class Model:
     """只替换外部模型，检查收到的是已经完整保存的图片。"""
     def __init__(self):
@@ -42,6 +47,8 @@ class AnalysisBatchTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.home = Path(self.temporary.name) / 'home'
         self.config = load_config().with_overrides(home=self.home, screenshotDir=Path(self.temporary.name) / 'pictures')
+        # 本类用例回读拼图内容与数量，显式保留拼图；删除行为见KeepCompositeTests。
+        self.config = keep_composite(self.config, True)
         self.log = Path(self.temporary.name) / 'events.log'
         logging = patch.object(runtime_logging, 'LOG_PATH', self.log)
         logging.start()
@@ -150,6 +157,82 @@ class AnalysisBatchTests(unittest.TestCase):
         self.assertEqual(self.model.calls,[])
         self.assertFalse((self.home/'records').exists())
         self.assertEqual(len(list(self.config.screenshotDir.glob('????-??-??/*.jpg'))),3)
+
+    def use_delete(self):
+        """切换为keepComposite=false（模板默认），重建管线使新快照生效。"""
+        self.config = keep_composite(self.config, False)
+        self.pipeline = activity.ActivityPipeline(self.home, self.model, self.config)
+
+    def events(self):
+        return [json.loads(line) for line in self.log.read_text(encoding='utf-8').splitlines()] if self.log.exists() else []
+
+    def test_t13_delete_composite_after_success_keeps_originals_and_record(self):
+        """keepComposite=false：模型读到完整拼图，记录照常提交并引用原路径，随后拼图被删，三张原图保留。"""
+        self.use_delete()
+        inputs=[]
+        for index in range(3):
+            at=AT+timedelta(seconds=index*20)
+            frame=self.frame(at,['red','green','blue'][index])
+            inputs.append(frame.original)
+            result=self.pipeline.process(frame,at,'Editor','editor',screen=1)
+        self.assertEqual(result,'analyzed')
+        self.assertEqual(len(self.model.calls),1)
+        collage=self.model.calls[0][0]
+        record=self.rows()[0]
+        self.assertEqual(self.home/record['screenshot'],collage)
+        self.assertEqual(record['screenshot'],record['mini'])
+        self.assertFalse(collage.exists())
+        self.assertEqual(list((self.home/'analysis').rglob('*.jpg')),[])
+        self.assertTrue(all(Path(path).is_file() for path in inputs))
+        self.assertEqual([item['screenshot'] for item in record['frames']],[str(p) for p in inputs])
+        released=[e for e in self.events() if e.get('stage')=='analysis_batch' and e.get('result')=='released']
+        self.assertEqual([e['screenshot'] for e in released],[str(collage)])
+
+    def test_t14_delete_composite_after_failed_batch_and_retry(self):
+        """记录提交失败的批次同样删除拼图；下一批重新拼图、提交后再删，不留孤儿。"""
+        self.use_delete()
+        for index in range(2):
+            at=AT+timedelta(seconds=index)
+            self.pipeline.process(self.frame(at),at,'Editor','editor')
+        at=AT+timedelta(seconds=2)
+        with patch.object(self.pipeline.memory,'append',side_effect=OSError('记录保存失败')):
+            with self.assertRaisesRegex(OSError,'记录保存失败'):
+                self.pipeline.process(self.frame(at),at,'Editor','editor')
+        self.assertEqual(list((self.home/'analysis').rglob('*.jpg')),[])
+        for index in range(3,6):
+            at=AT+timedelta(seconds=index)
+            self.pipeline.process(self.frame(at),at,'Editor','editor')
+        self.assertEqual(len(self.model.calls),2)
+        self.assertEqual(len(self.rows()),1)
+        self.assertEqual(list((self.home/'analysis').rglob('*.jpg')),[])
+        self.assertEqual(len(list(self.config.screenshotDir.glob('????-??-??/*.jpg'))),6)
+
+    def test_t15_release_failure_only_logs(self):
+        """拼图删除失败时记录与返回值不受影响，只写release_failed日志，拼图留待清理脚本处理。"""
+        self.use_delete()
+        original_unlink=Path.unlink
+        def refuse(path,*args,**kwargs):
+            if path.parent.parent.name=='analysis' and path.name.endswith('_batch.jpg'):
+                raise PermissionError('只读目录')
+            return original_unlink(path,*args,**kwargs)
+        with patch.object(Path,'unlink',refuse):
+            for index in range(3):
+                at=AT+timedelta(seconds=index)
+                result=self.pipeline.process(self.frame(at,['red','green','blue'][index]),at,'Editor','editor')
+        self.assertEqual(result,'analyzed')
+        self.assertEqual(len(self.rows()),1)
+        self.assertEqual(len(list((self.home/'analysis').rglob('*.jpg'))),1)
+        failed=[e for e in self.events() if e.get('result')=='release_failed']
+        self.assertEqual(len(failed),1)
+        self.assertIn('只读目录',failed[0]['message'])
+
+    def test_t16_keep_composite_true_preserves_old_behavior(self):
+        """keepComposite=true时拼图保留，不写released日志。"""
+        for index in range(3):
+            at=AT+timedelta(seconds=index)
+            self.pipeline.process(self.frame(at,['red','green','blue'][index]),at,'Editor','editor')
+        self.assertTrue((self.home/self.rows()[0]['screenshot']).is_file())
+        self.assertFalse([e for e in self.events() if e.get('result')=='released'])
 
     def test_t07_record_failure_clears_anchor_and_next_batch_recovers(self):
         for index in range(2):

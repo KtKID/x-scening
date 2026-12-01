@@ -105,6 +105,20 @@ class AnalysisConfig(BaseModel):
     maxImagePixels: int = Field(strict=True, gt=0)
     retryIntervalSeconds: float = Field(strict=True, gt=0)
     maxRetries: int = Field(strict=True, ge=0)
+    keepComposite: bool = Field(strict=True)
+
+    @model_validator(mode='before')
+    @classmethod
+    def legacy_keep_composite(cls, value):
+        """旧配置的analysis块缺少keepComposite时，从权威YAML补齐该项；其他字段保持严格校验。
+
+        首次创建的用户配置会保留后续修改，因此新增字段不能要求用户手工补写。
+        只补这一项，显式写出的值（含false）原样保留。
+        """
+        if isinstance(value, dict) and 'keepComposite' not in value:
+            default = _read_config_file(DEFAULT_CONFIG_PATH)['analysis']['keepComposite']
+            return {**value, 'keepComposite': default}
+        return value
 
     @model_validator(mode='after')
     def bounded_geometry(self):
