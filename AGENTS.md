@@ -88,6 +88,7 @@ x-scening — macOS 原生的被动式屏幕感知系统，通过低成本视觉
 
 ## 协作与表达
 
+- 2026-12-01 用户确认停用 Qwen3-VL-4B（`qwen/qwen3-vl-4b`）。LM Studio 本地截图分析选用 `qwen3.8-27b-mlx`。模型验收用相同拼图逐批核对，重点区分阅读、聊天框起草与实际编辑。
 - 桌面打包和升版遵循[桌面客户端打包规范](docs/development/client-build.md)。本机每次打包升修订号。默认沿用 Electron 自带的签名并复核主程序指纹，用户授权时可显式指定 Apple Development 证书。准备 GitHub Release 升次版本并将修订号归零。更新提示分别显示当前版本与新版本。提交与发布按用户授权执行。
 - 本机客户端通过统一build入口完成编译、打包并发布至固定应用位置后，运行中的客户端每60秒检查应用与成功标记，提供“重启并更新”以安全收尾并自动切换；macOS Apple Silicon固定入口按模式分为desktop/release/dev/mac-arm64/x-scening.app与desktop/release/publish/mac-arm64/x-scening.app，运行中的客户端只检查同模式入口并保持其身份；实现与验证见[本机构建检测task](docs/spec/screen-observer-p0/tasks/task-local-client-build.md)和[一键更新task](docs/spec/screen-observer-p0/tasks/task-local-client-restart.md)。
 
