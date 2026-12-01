@@ -1,22 +1,21 @@
 """截图存储格式与模型输入清晰度的离线对比评测（只读正式数据，不改任何原图）。
 
 用途：在真实截图样本上回答两个问题，并给出可复现的数字与肉眼对比图。
-  1. 换存储格式（JPEG q70 → WebP/AVIF）后，体积省多少、文字是否仍然清晰；
-  2. 当前拼图前的等比缩放（每帧 ≤1440×810）丢了多少文字。
+  1. 换存储格式（当前 JPEG → WebP/AVIF）后，体积省多少、文字是否仍然清晰；
+  2. 当前拼图前的等比缩放（analysis.frameMaxWidth/Height）丢了多少文字。
 
-“清晰”的客观指标用 macOS Vision OCR：以原图 OCR 结果为参照，统计各变体的
-行召回率（参照行在变体中被识别出的比例，按字数加权）与字符召回率。同时给出
-PSNR/SSIM、编码耗时、系统 ImageIO 能否解码（即 Vision 能否直接读该格式）。
+“清晰”的客观指标用 macOS Vision OCR：以参照图 OCR 结果为准，统计各变体的
+行召回率（参照行与变体行一对一配对，按字数加权）与字符召回率。同时给出
+PSNR/SSIM、编码耗时，以及每个 OCR 档位的“成功 / 无文字 / 请求失败”计数。
+基线质量与拼图尺寸读取实际生效的 observer.yaml，并写入报告。
 
 运行（项目根，macOS）：
   PYTHONPATH=src .venv/bin/python -B scripts/eval_image_storage.py --samples 40
-  # 指定目录 / 只评测某几天 / 同时比较 OCR 档位
-  PYTHONPATH=src .venv/bin/python -B scripts/eval_image_storage.py \
-      --screenshot-dir ~/.scening/snapshots --days 2026-11-28,2026-11-29 --ocr fast,accurate
-  # 先用 screencapture 采集无损 PNG 作参照（排除“原图已是 JPEG”带来的偏差）
-  PYTHONPATH=src .venv/bin/python -B scripts/eval_image_storage.py --capture 10 --capture-interval 20
+  # 换格式决策请用无损参照：先 screencapture 采集 PNG，再一次编码，与生产路径一致
+  PYTHONPATH=src .venv/bin/python -B scripts/eval_image_storage.py --capture 10 --capture-interval 20 --ocr fast,accurate
 
 输出：tmp/eval-image-<时间>/report.md、results.csv、panels/*.png（同一文字区域各变体并排）。
+退出码：0 正常；2 参数或样本无效，或某个请求的 OCR 档位全部参照请求失败（报告仍写出）。
 不安装依赖：numpy 缺失时跳过 SSIM；Pillow 不支持 AVIF 时跳过 AVIF 变体；
 非 macOS 或缺 pyobjc 时可用 --ocr none 只评测体积与 PSNR。
 """
@@ -29,54 +28,110 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import difflib
 import io
+import math
 from pathlib import Path
+import platform
 import random
 import statistics
 import subprocess
 import sys
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat, features
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# 当前生产参数（observer.yaml 默认值），用于“现状”基线。
-CURRENT_JPEG_QUALITY = 70
-COMPOSITE_MAX = (1440, 810)
-COMPOSITE_JPEG_QUALITY = 85
+# 读不到配置时的兜底值，与 observer.yaml 模板默认值一致；报告会注明来源。
+FALLBACK_STORAGE_QUALITY = 70
+FALLBACK_FRAME_MAX = (1440, 810)
+FALLBACK_COMPOSITE_QUALITY = 85
+
+# 判定阈值（百分点），与 docs/development/image-storage-eval.md 一致。
+MAX_MEAN_DROP = 1.0
+MAX_WORST_DROP = 2.0
+
+# 生产隐私闸门使用的 OCR 档位；可用性结论以该档为准。
+PRODUCTION_LEVEL = 'fast'
+
+
+# ---------------------------------------------------------------- 生效参数
+
+@dataclass(frozen=True)
+class Params:
+    """评测基线参数：正式图 JPEG 质量、拼图单帧上限与拼图 JPEG 质量，以及来源说明。"""
+    storage_quality: int
+    frame_max: Tuple[int, int]
+    composite_quality: int
+    source: str
+
+
+def load_params(args) -> Tuple[Params, Optional[Path]]:
+    """读取实际生效配置，返回基线参数与配置中的截图目录。
+
+    参数：args.config 显式指定配置；未指定时按项目默认规则（OBSERVER_HOME、home、模板）查找。
+    返回：(Params, screenshotDir)。只给 --screenshot-dir 且配置不可读时回退内置默认值，
+    并在 source 中注明，screenshotDir 为 None。
+    异常：显式 --config 或需要从配置取截图目录时，配置读取失败直接抛出。
+    副作用：只读配置文件。
+    """
+    sys.path.insert(0, str(ROOT / 'src'))
+    try:
+        from scening.observer_config import load_config
+        path = Path(args.config).expanduser() if args.config else None
+        config = load_config(path)
+    except Exception as error:  # 配置缺失、格式错误或依赖缺失
+        if args.config or not (args.screenshot_dir or args.capture):
+            raise
+        return Params(FALLBACK_STORAGE_QUALITY, FALLBACK_FRAME_MAX, FALLBACK_COMPOSITE_QUALITY,
+                      f'脚本内置默认值（配置不可读：{type(error).__name__}）'), None
+    label = str(path) if path else '默认配置'
+    params = Params(config.scening.jpegQuality,
+                    (config.analysis.frameMaxWidth, config.analysis.frameMaxHeight),
+                    config.analysis.jpegQuality, f'{label}（scening.jpegQuality / analysis.*）')
+    return params, Path(config.screenshotDir)
 
 
 # ---------------------------------------------------------------- 变体定义
 
 @dataclass(frozen=True)
 class Variant:
-    """一种待评测的编码方式。downscale 为 None 表示保持采集尺寸。"""
+    """一种待评测的编码方式。
+
+    role：baseline 为存储基线；storage 为候选存储格式；composite_baseline 为当前拼图帧；
+    composite 为候选拼图帧。downscale 为 None 表示保持采集尺寸。panel 表示进入肉眼对比图。
+    """
     name: str
     fmt: str
     params: dict
+    role: str
     downscale: Optional[Tuple[int, int]] = None
-    note: str = ''
+    panel: bool = False
 
 
-def build_variants(include_avif: bool) -> List[Variant]:
-    """组装变体列表；AVIF 仅在本机 Pillow 支持时加入。"""
+def build_variants(params: Params, include_avif: bool) -> List[Variant]:
+    """按生效参数组装变体；基线与当前拼图帧的名称写明实际质量和尺寸。"""
+    q = params.storage_quality
+    w, h = params.frame_max
+    cq = params.composite_quality
     items = [
-        Variant('jpeg70_current', 'JPEG', dict(quality=CURRENT_JPEG_QUALITY, optimize=True), note='生产现状'),
-        Variant('jpeg70_progressive', 'JPEG', dict(quality=CURRENT_JPEG_QUALITY, optimize=True, progressive=True)),
-        Variant('webp75', 'WEBP', dict(quality=75, method=4)),
-        Variant('webp85', 'WEBP', dict(quality=85, method=4)),
-        Variant('webp_lossless', 'WEBP', dict(lossless=True, method=4)),
+        Variant(f'jpeg{q}_current', 'JPEG', dict(quality=q, optimize=True), 'baseline', panel=True),
+        Variant(f'jpeg{q}_progressive', 'JPEG', dict(quality=q, optimize=True, progressive=True), 'storage'),
+        Variant('webp75', 'WEBP', dict(quality=75, method=4), 'storage'),
+        Variant('webp85', 'WEBP', dict(quality=85, method=4), 'storage', panel=True),
+        Variant('webp90', 'WEBP', dict(quality=90, method=4), 'storage'),
+        Variant('webp_lossless', 'WEBP', dict(lossless=True, method=4), 'storage'),
     ]
     if include_avif:
         items += [
-            Variant('avif60_s8', 'AVIF', dict(quality=60, speed=8)),
-            Variant('avif70_s8', 'AVIF', dict(quality=70, speed=8)),
+            Variant('avif60_s8', 'AVIF', dict(quality=60, speed=8), 'storage'),
+            Variant('avif70_s8', 'AVIF', dict(quality=70, speed=8), 'storage', panel=True),
+            Variant('avif80_s8', 'AVIF', dict(quality=80, speed=8), 'storage'),
         ]
     items += [
-        Variant('composite_current', 'JPEG', dict(quality=COMPOSITE_JPEG_QUALITY, optimize=True),
-                downscale=COMPOSITE_MAX, note='模型实际看到的每帧（缩放+q85）'),
-        Variant('composite_webp85', 'WEBP', dict(quality=85, method=4), downscale=COMPOSITE_MAX),
+        Variant(f'composite_{w}x{h}_q{cq}_current', 'JPEG', dict(quality=cq, optimize=True),
+                'composite_baseline', downscale=(w, h), panel=True),
+        Variant(f'composite_{w}x{h}_webp85', 'WEBP', dict(quality=85, method=4), 'composite', downscale=(w, h)),
     ]
     return items
 
@@ -107,7 +162,6 @@ def psnr(reference: Image.Image, other: Image.Image) -> float:
     mse = sum(ImageStat.Stat(diff).sum2) / (reference.width * reference.height * 3)
     if mse == 0:
         return 99.0
-    import math
     return 10 * math.log10(255 * 255 / mse)
 
 
@@ -136,18 +190,25 @@ def ssim(reference: Image.Image, other: Image.Image) -> Optional[float]:
 
 @dataclass
 class OcrResult:
-    """一次 OCR：ok 表示系统能解码并完成识别；boxes 为 Vision 归一化框（左下原点）。"""
+    """一次 OCR：ok 表示系统能解码并完成识别请求；boxes 为 Vision 归一化框（左下原点）。"""
     ok: bool
     lines: List[str] = field(default_factory=list)
     boxes: List[Tuple[float, float, float, float]] = field(default_factory=list)
     error: str = ''
+
+    @property
+    def status(self) -> str:
+        """三态：ok 识别出文字；empty 请求成功但无文字；failed 解码或请求失败。"""
+        if not self.ok:
+            return 'failed'
+        return 'ok' if self.lines else 'empty'
 
 
 def make_ocr(level: str) -> Callable[[bytes], OcrResult]:
     """返回指定档位的 OCR 函数；语言与生产一致（zh-Hans, en-US），关闭语言纠正。
 
     直接把编码后的字节交给 VNImageRequestHandler，因此同时验证了 ImageIO 对该格式的解码能力，
-    与生产 sensitive_guard.ocr_lines 的读取方式相同。
+    与生产 sensitive_guard.ocr_lines 的读取方式相同。请求失败返回 ok=False 与错误文字，不抛出。
     """
     import objc
     import Vision
@@ -182,31 +243,49 @@ def _normalize(line: str) -> str:
     return ''.join(line.split()).lower()
 
 
-def line_recall(reference: List[str], candidate: List[str], threshold: float = 0.85) -> Optional[float]:
-    """参照行被识别出的比例，按字数加权；相似度≥threshold 视为识别出。参照为空返回 None。"""
-    ref = [_normalize(x) for x in reference]
-    ref = [x for x in ref if len(x) >= 2]
+def line_recall(reference: Sequence[str], candidate: Sequence[str], threshold: float = 0.85) -> Optional[float]:
+    """参照行被识别出的比例，按字数加权；参照与候选行一对一配对。
+
+    先做精确配对（同文字的多条参照行各消耗一条候选行），再为剩余参照行在未使用的候选行中
+    找相似度最高且 ≥threshold 的一条。单字参照行只接受精确配对。参照为空返回 None。
+    """
+    ref = [x for x in (_normalize(line) for line in reference) if x]
     if not ref:
         return None
-    pool = [_normalize(x) for x in candidate]
-    exact = set(pool)
-    total = hit = 0
+    pool = [x for x in (_normalize(line) for line in candidate) if x]
+    used = [False] * len(pool)
+    slots: Dict[str, List[int]] = defaultdict(list)
+    for index, text in enumerate(pool):
+        slots[text].append(index)
+    total = sum(len(x) for x in ref)
+    hit = 0
+    pending = []
     for line in ref:
-        total += len(line)
-        if line in exact:
+        if slots.get(line):
+            used[slots[line].pop()] = True
             hit += len(line)
+        else:
+            pending.append(line)
+    for line in pending:
+        if len(line) < 2:
             continue
-        for other in pool:
-            if not other or abs(len(other) - len(line)) > max(4, len(line) // 2):
+        best, best_ratio = None, threshold
+        for index, other in enumerate(pool):
+            if used[index] or abs(len(other) - len(line)) > max(4, len(line) // 2):
                 continue
             matcher = difflib.SequenceMatcher(None, line, other, autojunk=False)
-            if matcher.quick_ratio() >= threshold and matcher.ratio() >= threshold:
-                hit += len(line)
-                break
+            if matcher.quick_ratio() < best_ratio:
+                continue
+            ratio = matcher.ratio()
+            if ratio > best_ratio or (best is None and ratio >= threshold):
+                best, best_ratio = index, ratio
+        if best is not None:
+            used[best] = True
+            hit += len(line)
     return hit / total
 
 
-def char_recall(reference: List[str], candidate: List[str]) -> Optional[float]:
+def char_recall(reference: Sequence[str], candidate: Sequence[str]) -> Optional[float]:
     """字符多重集合召回：参照中每个非空白字符在变体中出现的比例。"""
     ref = Counter(_normalize(''.join(reference)))
     if not ref:
@@ -215,10 +294,19 @@ def char_recall(reference: List[str], candidate: List[str]) -> Optional[float]:
     return sum((ref & got).values()) / sum(ref.values())
 
 
+def recall_for(ref: OcrResult, got: OcrResult, fn) -> Optional[float]:
+    """参照未成功识别出文字时不计入（None）；参照有字而变体请求失败时按 0 计，表示不可用。"""
+    if ref.status != 'ok':
+        return None
+    if got.status == 'failed':
+        return 0.0
+    return fn(ref.lines, got.lines)
+
+
 # ---------------------------------------------------------------- 样本
 
 def discover(screenshot_dir: Path, days: Optional[List[str]]) -> List[Path]:
-    """列出正式截图（jpg/webp/avif），跳过隐藏的事件临时目录；可按日期子目录过滤。"""
+    """列出正式截图（jpg/webp/avif/png），跳过隐藏的事件临时目录；可按日期子目录过滤。"""
     files = []
     for path in screenshot_dir.rglob('*'):
         if path.suffix.lower() not in ('.jpg', '.jpeg', '.webp', '.avif', '.png'):
@@ -261,16 +349,6 @@ def capture_fresh(out: Path, count: int, interval: float) -> List[Path]:
         if index + 1 < count:
             time.sleep(interval)
     return paths
-
-
-def resolve_screenshot_dir(args) -> Path:
-    """优先命令行目录，其次读取项目配置的 screenshotDir。"""
-    if args.screenshot_dir:
-        return Path(args.screenshot_dir).expanduser().resolve()
-    sys.path.insert(0, str(ROOT / 'src'))
-    from scening.observer_config import load_config
-    config_path = Path(args.config).expanduser() if args.config else ROOT / 'home' / 'observer.yaml'
-    return Path(load_config(config_path).screenshotDir)
 
 
 # ---------------------------------------------------------------- 肉眼对比图
@@ -328,53 +406,143 @@ def save_panel(path: Path, reference: Image.Image, decoded: Dict[str, Image.Imag
     canvas.save(path, 'PNG', optimize=True)
 
 
-# ---------------------------------------------------------------- 主流程
+# ---------------------------------------------------------------- 汇总
 
-def summarize(rows: List[dict], variants: List[Variant], levels: List[str]) -> str:
-    """聚合为 Markdown 报告：每个变体的体积、画质与 OCR 召回。"""
-    def values(name, key):
-        return [r[key] for r in rows if r['variant'] == name and r.get(key) not in (None, '')]
+def _mean(items):
+    return statistics.mean(items) if items else None
 
-    def fmt(items, digits=1, scale=1.0):
-        if not items:
-            return '—'
-        return f'{statistics.mean(items) * scale:.{digits}f}'
 
-    base_bytes = {r['sample']: r['bytes'] for r in rows if r['variant'] == variants[0].name}
-    lines = ['| 变体 | 平均大小 KB | 相对当前 | 编码 ms | PSNR dB | SSIM | 系统可解码 |'
-             + ''.join(f' {lv} 行召回 | {lv} 最差10% |' for lv in levels),
-             '| --- | ---: | ---: | ---: | ---: | ---: | :---: |' + ' ---: | ---: |' * len(levels)]
+def _worst(items):
+    """召回最低的 10% 样本均值（至少 1 个）。"""
+    if not items:
+        return None
+    ordered = sorted(items)
+    return statistics.mean(ordered[:max(1, len(ordered) // 10)])
+
+
+def _pct(value, digits=1):
+    return '—' if value is None else f'{value * 100:.{digits}f}%'
+
+
+def aggregate(rows: List[dict], variants: List[Variant], levels: List[str]) -> Dict[str, dict]:
+    """按变体聚合：体积、耗时、画质、每个档位的状态计数与召回均值/最差10%。"""
+    base = next(v for v in variants if v.role == 'baseline').name
+    base_bytes = {r['sample']: r['bytes'] for r in rows if r['variant'] == base}
+    result: Dict[str, dict] = {}
     for variant in variants:
         mine = [r for r in rows if r['variant'] == variant.name]
         if not mine:
             continue
-        ratios = [r['bytes'] / base_bytes[r['sample']] for r in mine if base_bytes.get(r['sample'])]
-        decodable = [r for r in mine if r.get('decodable') != '']
-        decode_text = '—' if not decodable else f"{sum(r['decodable'] for r in decodable)}/{len(decodable)}"
-        row = (f"| {variant.name} | {fmt([r['bytes'] / 1024 for r in mine])} | {fmt(ratios, 0, 100)}% "
-               f"| {fmt(values(variant.name, 'encode_ms'), 0)} | {fmt(values(variant.name, 'psnr'))} "
-               f"| {fmt(values(variant.name, 'ssim'), 3)} | {decode_text} |")
+        item = dict(
+            kb=_mean([r['bytes'] / 1024 for r in mine]),
+            ratio=_mean([r['bytes'] / base_bytes[r['sample']] for r in mine if base_bytes.get(r['sample'])]),
+            encode_ms=_mean([r['encode_ms'] for r in mine]),
+            psnr=_mean([r['psnr'] for r in mine]),
+            ssim=_mean([r['ssim'] for r in mine if r.get('ssim') is not None]),
+        )
         for level in levels:
-            recalls = sorted(values(variant.name, f'{level}_line_recall'))
-            worst = recalls[:max(1, len(recalls) // 10)] if recalls else []
-            row += f' {fmt(recalls, 1, 100)}% | {fmt(worst, 1, 100)}% |'
+            item[level] = dict(
+                status=Counter(r[f'{level}_status'] for r in mine),
+                ref_status=Counter(r[f'{level}_ref_status'] for r in mine),
+                mean=_mean([r[f'{level}_line_recall'] for r in mine if r[f'{level}_line_recall'] is not None]),
+                worst=_worst([r[f'{level}_line_recall'] for r in mine if r[f'{level}_line_recall'] is not None]),
+                n=sum(r[f'{level}_line_recall'] is not None for r in mine),
+            )
+        result[variant.name] = item
+    return result
+
+
+def verdicts(stats: Dict[str, dict], variants: List[Variant], levels: List[str]) -> Dict[str, Dict[str, str]]:
+    """对候选存储格式逐档判定：均值降幅 ≤1 点、最差10%降幅 ≤2 点、无请求失败，全部满足为通过。"""
+    base = next(v for v in variants if v.role == 'baseline').name
+    out: Dict[str, Dict[str, str]] = {}
+    for variant in variants:
+        if variant.role != 'storage' or variant.name not in stats:
+            continue
+        out[variant.name] = {}
+        for level in levels:
+            mine, ref = stats[variant.name][level], stats[base][level]
+            if mine['mean'] is None or ref['mean'] is None:
+                out[variant.name][level] = '无数据'
+                continue
+            mean_drop = (ref['mean'] - mine['mean']) * 100
+            worst_drop = (ref['worst'] - mine['worst']) * 100
+            failed = mine['status'].get('failed', 0)
+            passed = mean_drop <= MAX_MEAN_DROP and worst_drop <= MAX_WORST_DROP and failed == 0
+            out[variant.name][level] = (f'{"通过" if passed else "未通过"}（均值 {-mean_drop:+.1f}，'
+                                        f'最差10% {-worst_drop:+.1f}，失败 {failed}）')
+    return out
+
+
+def render_table(stats, variants, levels) -> str:
+    """Markdown 汇总表；状态列为“成功/无文字/失败”。"""
+    header = '| 变体 | 平均大小 KB | 相对基线 | 编码 ms | PSNR dB | SSIM |'
+    align = '| --- | ---: | ---: | ---: | ---: | ---: |'
+    for level in levels:
+        header += f' {level} 状态 | {level} 行召回 | {level} 最差10% |'
+        align += ' :---: | ---: | ---: |'
+    lines = [header, align]
+    for variant in variants:
+        item = stats.get(variant.name)
+        if not item:
+            continue
+        ssim_text = '—' if item['ssim'] is None else f"{item['ssim']:.3f}"
+        row = (f"| {variant.name} | {item['kb']:.1f} | {_pct(item['ratio'], 0)} | {item['encode_ms']:.0f} "
+               f"| {item['psnr']:.1f} | {ssim_text} |")
+        for level in levels:
+            s = item[level]['status']
+            row += (f" {s.get('ok', 0)}/{s.get('empty', 0)}/{s.get('failed', 0)} "
+                    f"| {_pct(item[level]['mean'])} | {_pct(item[level]['worst'])} |")
         lines.append(row)
     return '\n'.join(lines)
 
 
-def main(argv=None):
+# ---------------------------------------------------------------- 主流程
+
+def positive_int(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError('必须为正整数')
+    return value
+
+
+def non_negative_int(text):
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError('不能为负数')
+    return value
+
+
+def parse_args(argv):
     parser = argparse.ArgumentParser(description='截图存储格式与清晰度对比评测（只读）')
-    parser.add_argument('--config', help='observer.yaml 路径，默认 home/observer.yaml')
-    parser.add_argument('--screenshot-dir', help='直接指定截图根目录，优先于配置')
+    parser.add_argument('--config', help='observer.yaml 路径；默认按项目规则查找')
+    parser.add_argument('--screenshot-dir', help='直接指定截图根目录，优先于配置中的 screenshotDir')
     parser.add_argument('--days', help='只取这些日期子目录，逗号分隔，如 2026-11-28,2026-11-29')
-    parser.add_argument('--samples', type=int, default=40, help='抽样张数，默认 40')
+    parser.add_argument('--samples', type=positive_int, default=40, help='抽样张数，正整数，默认 40')
     parser.add_argument('--seed', type=int, default=20261201)
-    parser.add_argument('--capture', type=int, default=0, help='改用 screencapture 新采 N 张无损 PNG 作参照')
+    parser.add_argument('--capture', type=non_negative_int, default=0,
+                        help='改用 screencapture 新采 N 张无损 PNG 作参照（换格式决策推荐）')
     parser.add_argument('--capture-interval', type=float, default=15.0, help='新采样间隔秒')
     parser.add_argument('--ocr', default='fast', help='OCR 档位：fast / accurate / fast,accurate / none')
-    parser.add_argument('--panels', type=int, default=8, help='输出肉眼对比图的样本数')
+    parser.add_argument('--panels', type=non_negative_int, default=8, help='输出肉眼对比图的样本数')
     parser.add_argument('--out', help='输出目录，默认 tmp/eval-image-<时间>')
     args = parser.parse_args(argv)
+    levels = [] if args.ocr == 'none' else [x.strip() for x in args.ocr.split(',') if x.strip()]
+    unknown = [x for x in levels if x not in ('fast', 'accurate')]
+    if unknown or (args.ocr != 'none' and not levels):
+        parser.error(f'--ocr 只接受 fast、accurate 或 none：{args.ocr}')
+    return parser, args, levels
+
+
+def main(argv=None, ocr_factory: Callable[[str], Callable[[bytes], OcrResult]] = make_ocr) -> int:
+    """执行评测并写出 report.md / results.csv / panels。
+
+    参数：argv 命令行；ocr_factory 按档位返回 OCR 函数（测试可注入替身）。
+    返回：退出码。0 正常；2 参数/样本无效，或某个档位全部参照 OCR 请求失败。
+    副作用：只在输出目录写文件；--capture 时调用 screencapture。
+    """
+    parser, args, levels = parse_args(argv)
+    params, config_dir = load_params(args)
 
     out = Path(args.out) if args.out else ROOT / 'tmp' / ('eval-image-' + datetime.now().strftime('%Y%m%d-%H%M%S'))
     (out / 'panels').mkdir(parents=True, exist_ok=True)
@@ -383,43 +551,50 @@ def main(argv=None):
         samples = capture_fresh(out, args.capture, args.capture_interval)
         source_note = f'screencapture 新采无损 PNG {len(samples)} 张（主屏，物理像素）'
     else:
-        root = resolve_screenshot_dir(args)
+        root = Path(args.screenshot_dir).expanduser().resolve() if args.screenshot_dir else config_dir
+        if root is None:
+            parser.error('未找到截图目录：请指定 --screenshot-dir 或 --config')
         days = [d.strip() for d in args.days.split(',')] if args.days else None
         files = discover(root, days)
         if not files:
-            parser.error(f'{root} 下没有找到截图')
+            print(f'错误：{root} 下没有找到截图', file=sys.stderr)
+            return 2
         samples = sample(files, args.samples, args.seed)
-        source_note = f'{root} 中 {len(files)} 张正式截图按日期轮转抽样 {len(samples)} 张（参照本身是 JPEG q70）'
+        source_note = f'{root} 中 {len(files)} 张截图按日期轮转抽样 {len(samples)} 张'
+    if not samples:
+        print('错误：没有可评测的样本', file=sys.stderr)
+        return 2
+    lossy_reference = sum(p.suffix.lower() in ('.jpg', '.jpeg', '.webp', '.avif') for p in samples)
 
-    levels = [] if args.ocr == 'none' else [x.strip() for x in args.ocr.split(',') if x.strip()]
-    ocr = {level: make_ocr(level) for level in levels}
-    variants = build_variants(features.check('avif'))
+    ocr = {level: ocr_factory(level) for level in levels}
+    variants = build_variants(params, features.check('avif'))
     rows: List[dict] = []
 
     for index, path in enumerate(samples, 1):
         with Image.open(path) as opened:
             reference = opened.convert('RGB')
-        original_bytes = path.stat().st_size
-        ref_data = path.read_bytes()
-        ref_ocr = {level: run(ref_data) for level, run in ocr.items()}
+        ref_ocr = {level: run(path.read_bytes()) for level, run in ocr.items()}
         decoded: Dict[str, Image.Image] = {}
         captions: Dict[str, str] = {}
         for variant in variants:
             data, size, elapsed = encode(reference, variant)
             image = Image.open(io.BytesIO(data)).convert('RGB')
-            row = dict(sample=str(path), sample_bytes=original_bytes, width=reference.width,
-                       height=reference.height, variant=variant.name, out_width=size[0], out_height=size[1],
-                       bytes=len(data), encode_ms=round(elapsed, 1), psnr=round(psnr(reference, image), 2),
-                       ssim=ssim(reference, image), decodable='')
+            row = dict(sample=str(path), sample_bytes=path.stat().st_size, width=reference.width,
+                       height=reference.height, variant=variant.name, role=variant.role,
+                       out_width=size[0], out_height=size[1], bytes=len(data), encode_ms=round(elapsed, 1),
+                       psnr=round(psnr(reference, image), 2), ssim=ssim(reference, image))
             for level, run in ocr.items():
-                result = run(data)
-                row['decodable'] = result.ok
-                row[f'{level}_ref_lines'] = len(ref_ocr[level].lines)
-                row[f'{level}_lines'] = len(result.lines)
-                row[f'{level}_line_recall'] = line_recall(ref_ocr[level].lines, result.lines)
-                row[f'{level}_char_recall'] = char_recall(ref_ocr[level].lines, result.lines)
+                got = run(data)
+                ref = ref_ocr[level]
+                row.update({
+                    f'{level}_ref_status': ref.status, f'{level}_ref_error': ref.error,
+                    f'{level}_ref_lines': len(ref.lines),
+                    f'{level}_status': got.status, f'{level}_error': got.error, f'{level}_lines': len(got.lines),
+                    f'{level}_line_recall': recall_for(ref, got, line_recall),
+                    f'{level}_char_recall': recall_for(ref, got, char_recall),
+                })
             rows.append(row)
-            if index <= args.panels:
+            if index <= args.panels and variant.panel:
                 decoded[variant.name] = image
                 recall = row.get(f'{levels[0]}_line_recall') if levels else None
                 captions[variant.name] = f'{len(data) // 1024}KB' + (
@@ -428,22 +603,25 @@ def main(argv=None):
                 image.close()
         if index <= args.panels:
             boxes = ref_ocr[levels[0]].boxes if levels else []
-            keep = {k: v for k, v in decoded.items()
-                    if k in ('jpeg70_current', 'webp75', 'avif60_s8', 'composite_current')}
-            save_panel(out / 'panels' / f'{index:02d}-{path.stem}.png', reference, keep,
+            save_panel(out / 'panels' / f'{index:02d}-{path.stem}.png', reference, decoded,
                        densest_region(boxes, reference.size), captions)
             for image in decoded.values():
                 image.close()
         reference.close()
         print(f'[{index}/{len(samples)}] {path.name}', flush=True)
 
-    keys = sorted({k for row in rows for k in row}, key=lambda k: (k != 'sample', k != 'variant', k))
+    keys: List[str] = []
+    for row in rows:
+        keys += [k for k in row if k not in keys]
     with (out / 'results.csv').open('w', newline='', encoding='utf-8') as stream:
         writer = csv.DictWriter(stream, fieldnames=keys)
         writer.writeheader()
         writer.writerows(rows)
 
-    import platform
+    stats = aggregate(rows, variants, levels)
+    base = next(v for v in variants if v.role == 'baseline')
+    dead_levels = [lv for lv in levels if stats[base.name][lv]['ref_status'].get('failed', 0) == len(samples)]
+
     report = [
         '# 截图存储与清晰度评测',
         '',
@@ -451,24 +629,51 @@ def main(argv=None):
         f'- 系统：macOS {platform.mac_ver()[0] or "（非 macOS）"}，Pillow {Image.__version__}，'
         f'AVIF {"支持" if features.check("avif") else "不支持"}，WebP {"支持" if features.check("webp") else "不支持"}',
         f'- 样本：{source_note}',
-        f'- OCR：{"、".join(levels) if levels else "未启用"}；参照 = 原图 OCR 结果；行相似度≥0.85 记为识别出',
-        '',
-        summarize(rows, variants, levels),
-        '',
+        f'- 基线参数：正式图 JPEG q{params.storage_quality}；拼图单帧 ≤{params.frame_max[0]}×{params.frame_max[1]}、'
+        f'JPEG q{params.composite_quality}；来源：{params.source}',
+        f'- OCR：{"、".join(levels) if levels else "未启用"}（生产隐私闸门使用 {PRODUCTION_LEVEL}）；'
+        '参照 = 参照图 OCR 结果；参照行与变体行一对一配对，相似度≥0.85 记为识别出',
+    ]
+    for level in levels:
+        s = stats[base.name][level]['ref_status']
+        report.append(f'- {level} 参照请求：成功 {s.get("ok", 0)}、无文字 {s.get("empty", 0)}、失败 {s.get("failed", 0)}'
+                      f'（共 {len(samples)} 张；只有“成功”的样本计入召回）')
+    if dead_levels:
+        report.append(f'- **无效运行**：{"、".join(dead_levels)} 档全部参照请求失败，结果不可用于判定。'
+                      '请检查屏幕录制/辅助功能权限后在正常终端重跑。')
+    if lossy_reference:
+        report.append(f'- **参照偏差提示**：{lossy_reference}/{len(samples)} 张参照本身是有损图。'
+                      f'同质量 JPEG 重编码几乎不再损失（本次基线 PSNR {stats[base.name]["psnr"]:.1f} dB），'
+                      '其他格式却要重现原有 JPEG 噪点，结果会偏向基线。换格式请以 --capture 无损参照的结果为准。')
+    report += ['', render_table(stats, variants, levels), '']
+    if levels:
+        report += ['## 存储格式判定', '',
+                   f'相对 {base.name}：均值降幅 ≤{MAX_MEAN_DROP:g} 点、最差10% 降幅 ≤{MAX_WORST_DROP:g} 点、'
+                   '无请求失败为通过。生产闸门的二轮文件 OCR 读取已保存图片，'
+                   f'因此 {PRODUCTION_LEVEL} 档必须通过；accurate 档近似“文字是否仍可读”。', '',
+                   '| 变体 | ' + ' | '.join(levels) + ' |',
+                   '| --- |' + ' --- |' * len(levels)]
+        for name, item in verdicts(stats, variants, levels).items():
+            report.append(f'| {name} | ' + ' | '.join(item[lv] for lv in levels) + ' |')
+        report.append('')
+    report += [
         '## 怎么读',
         '',
-        '- **相对当前**：与 jpeg70_current 同一张图重新编码的体积比；越小越省。',
-        '- **行召回**：原图能认出的文字行，在该变体里还能认出多少（按字数加权）。'
-        '存储格式变体应与 jpeg70_current 持平（差距 ≤1 个百分点视为无损于分析）。',
-        '- **最差10%**：召回最低的那 10% 样本的平均值，用来发现小字号、深色终端等难例。',
-        '- **composite_current**：模拟模型实际拿到的每帧（缩到 1440×810 再 q85）。'
-        '它与 jpeg70_current 的召回差，就是缩放丢掉的文字。',
-        '- **系统可解码**：Vision 直接读该格式成功的样本数，即生产 OCR 闸门能否读取。',
-        '- 肉眼对比：panels/ 下每张图是同一文字密集区域在参照、当前、WebP、AVIF、拼图帧下的样子。',
+        '- **相对基线**：与基线同一张图重新编码的体积比；越小越省。',
+        '- **状态**：成功/无文字/失败。“失败”表示系统无法解码或 OCR 请求出错；参照有字而变体失败时召回按 0 计。',
+        '- **行召回**：参照能认出的文字行，在变体里还能认出多少（一对一配对，按字数加权）。',
+        '- **最差10%**：召回最低的 10% 样本均值，用来发现小字号、深色终端等难例。',
+        '- **composite_*_current**：模拟模型实际拿到的每帧。它与基线的召回差，就是缩放丢掉的 OCR 可读文字；'
+        '模型的阅读能力需另行验证。',
+        '- 肉眼对比：panels/ 下每张图是同一文字密集区域在参照、基线、WebP、AVIF、当前拼图帧下的样子。',
     ]
     (out / 'report.md').write_text('\n'.join(report) + '\n', encoding='utf-8')
     print(f'\n报告：{out / "report.md"}')
+    if dead_levels:
+        print(f'错误：{"、".join(dead_levels)} 档全部参照 OCR 请求失败，本次结果无效', file=sys.stderr)
+        return 2
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
