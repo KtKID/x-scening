@@ -308,6 +308,7 @@ export const AnalysisConfigSchema = z.strictObject({
   maxImagePixels: z.number().int().gt(0),
   retryIntervalSeconds: z.number().gt(0),
   maxRetries: z.number().int().min(0),
+  keepComposite: z.boolean(),
 });
 
 export const ObserverConfigSchema = z.strictObject({

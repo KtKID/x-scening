@@ -142,6 +142,45 @@ export async function readLocalDay(
 }
 
 /** 只接受当前快照内的活动 ID，图片引用按 scening 的路径语义解析。 */
+/** 读取一条图片引用：校验路径边界后返回 data URL；文件缺失或格式不符时抛出。 */
+async function readReference(
+  snapshot: Snapshot,
+  reference: string,
+): Promise<string> {
+  if (!reference.trim() || reference.split(/[\\/]/).includes('..'))
+    throw new Error('截图引用应在允许的目录内');
+  const absolute = path.isAbsolute(reference);
+  const target = await realpath(
+    absolute ? reference : path.resolve(snapshot.locations.home, reference),
+  );
+  if (!absolute) {
+    const base = await realpath(snapshot.locations.home);
+    const relative = path.relative(base, target);
+    if (
+      relative.startsWith(`..${path.sep}`) ||
+      relative === '..' ||
+      path.isAbsolute(relative)
+    )
+      throw new Error('相对截图引用超出记录目录');
+  }
+  const bytes = await readFile(target);
+  const mime = bytes
+    .subarray(0, 8)
+    .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    ? 'image/png'
+    : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
+      ? 'image/jpeg'
+      : null;
+  if (!mime) throw new Error('截图格式应为 PNG 或 JPEG');
+  return `data:${mime};base64,${bytes.toString('base64')}`;
+}
+
+const MissingFileSchema = z.object({ code: z.literal('ENOENT') });
+
+/**
+ * 读取活动截图：frameIndex 指定时读该原图，否则读整组拼图。
+ * analysis.keepComposite=false 时拼图在分析后被删除；此时有 frames 的记录回退显示图1原图并附说明。
+ */
 export async function readSnapshotImage(
   snapshot: Snapshot,
   id: string,
@@ -155,36 +194,25 @@ export async function readSnapshotImage(
       frameIndex === undefined ? null : activity.frames?.[frameIndex - 1];
     if (frameIndex !== undefined && !frame)
       return { status: 'missing', message: '所选原图不在这条记录中。' };
-    const reference = frame ? frame.screenshot : activity.screenshot;
-    if (!reference.trim() || reference.split(/[\\/]/).includes('..'))
-      throw new Error('截图引用应在允许的目录内');
-    const absolute = path.isAbsolute(reference);
-    const target = await realpath(
-      absolute ? reference : path.resolve(snapshot.locations.home, reference),
-    );
-    if (!absolute) {
-      const base = await realpath(snapshot.locations.home);
-      const relative = path.relative(base, target);
-      if (
-        relative.startsWith(`..${path.sep}`) ||
-        relative === '..' ||
-        path.isAbsolute(relative)
-      )
-        throw new Error('相对截图引用超出记录目录');
+    if (frame)
+      return {
+        status: 'ready',
+        dataUrl: await readReference(snapshot, frame.screenshot),
+      };
+    try {
+      return {
+        status: 'ready',
+        dataUrl: await readReference(snapshot, activity.screenshot),
+      };
+    } catch (error) {
+      const first = activity.frames?.[0];
+      if (!first || !MissingFileSchema.safeParse(error).success) throw error;
+      return {
+        status: 'ready',
+        dataUrl: await readReference(snapshot, first.screenshot),
+        note: `整组拼图已在分析后删除，当前显示图1；可切换图1～图${String(activity.frames?.length ?? 1)}查看全部原图。`,
+      };
     }
-    const bytes = await readFile(target);
-    const mime = bytes
-      .subarray(0, 8)
-      .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-      ? 'image/png'
-      : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
-        ? 'image/jpeg'
-        : null;
-    if (!mime) throw new Error('截图格式应为 PNG 或 JPEG');
-    return {
-      status: 'ready',
-      dataUrl: `data:${mime};base64,${bytes.toString('base64')}`,
-    };
   } catch (error) {
     return {
       status: 'missing',

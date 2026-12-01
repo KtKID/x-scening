@@ -201,6 +201,59 @@ await test('多任务档案：一条记录、两个应用、两个任务，正�
   assert.equal(archive.review.response, '完整回顾');
 });
 
+await test('证据图片：拼图已删除时整组回退图1并附说明，旧记录无frames保持缺失', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const path = await import('node:path');
+  const { readSnapshotImage } = await import('../src/main/data');
+  const folder = await mkdtemp(path.resolve('../tmp/frame-fallback-'));
+  try {
+    const first = Buffer.from([255, 216, 255, 3]);
+    await writeFile(path.join(folder, 'frame-1.jpg'), first);
+    await writeFile(
+      path.join(folder, 'frame-2.jpg'),
+      Buffer.from([255, 216, 255, 4]),
+    );
+    const activity = snapshot.activities[0];
+    assert.ok(activity);
+    const data = SnapshotSchema.parse({
+      ...snapshot,
+      locations: { ...snapshot.locations, home: folder },
+      activities: [
+        {
+          ...activity,
+          id: 'released',
+          screenshot: 'analysis/deleted_batch.jpg',
+          frames: [
+            { capturedAt: start, app: 'Editor', screenshot: 'frame-1.jpg' },
+            { capturedAt: end, app: 'Editor', screenshot: 'frame-2.jpg' },
+          ],
+        },
+        {
+          ...activity,
+          id: 'legacy',
+          screenshot: 'analysis/deleted_batch.jpg',
+          frames: null,
+        },
+      ],
+    });
+    const all = await readSnapshotImage(data, 'released');
+    assert.equal(all.status, 'ready');
+    if (all.status === 'ready') {
+      assert.equal(
+        all.dataUrl,
+        `data:image/jpeg;base64,${first.toString('base64')}`,
+      );
+      assert.match(all.note ?? '', /整组拼图已在分析后删除.*图1～图2/);
+    }
+    const frame = await readSnapshotImage(data, 'released', 2);
+    assert.equal(frame.status, 'ready');
+    if (frame.status === 'ready') assert.equal(frame.note, undefined);
+    assert.equal((await readSnapshotImage(data, 'legacy')).status, 'missing');
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 await test('证据图片：按当前记录的1基帧号读取原图，越界保持缺失', async () => {
   const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
   const path = await import('node:path');

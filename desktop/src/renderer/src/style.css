@@ -1070,6 +1070,12 @@ button:disabled {
   max-height: 300px;
   object-fit: contain;
 }
+.image-note {
+  margin: -16px 0 20px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .demo-screenshot {
   padding: 23px 16px 15px;
   text-align: center;

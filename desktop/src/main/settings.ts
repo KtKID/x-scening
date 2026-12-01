@@ -77,7 +77,11 @@ export class SettingsService {
       review &&
       Object.keys(review).length === 1 &&
       Object.hasOwn(review, 'maxChars');
-    if (missing.length || legacyReview) {
+    // 旧配置的 analysis 块缺少 keepComposite 时按模板补齐，与 Python 读取一致；保存时写回该项。
+    const analysis = MappingSchema.safeParse(values.analysis).data;
+    const legacyAnalysis =
+      analysis && !Object.hasOwn(analysis, 'keepComposite');
+    if (missing.length || legacyReview || legacyAnalysis) {
       const defaults = MappingSchema.parse(
         (await readConfigDefaults(this.root)).toJS(),
       );
@@ -86,6 +90,11 @@ export class SettingsService {
         values.dailyReview = {
           ...MappingSchema.parse(defaults.dailyReview),
           ...review,
+        };
+      if (legacyAnalysis)
+        values.analysis = {
+          ...analysis,
+          keepComposite: MappingSchema.parse(defaults.analysis).keepComposite,
         };
     }
 

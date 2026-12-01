@@ -64,6 +64,7 @@ x-Scening 在 macOS 后台选取屏幕画面，保存活动、周期总结和每
 | 入口 | 证据与使用边界 |
 |------|----------------|
 | [内存OCR测试与benchmark报告](../reports/memory-ocr-20261104/test-report.md) | 内存OCR、退出及保存断言、145项当批测试、耗时/RSS/缓存占用；含[benchmark脚本](../reports/memory-ocr-20261104/evidence/benchmark.py)和[原始结果](../reports/memory-ocr-20261104/evidence/benchmark.json)。 |
+| [拼图不长期保留](development/composite-retention.md) | `analysis.keepComposite` 默认 false：每批分析结束删除派生拼图，记录引用保留、桌面整组截图回退图1；历史拼图清理/重建脚本[prune_composites.py](../scripts/prune_composites.py)，测试见[test_prune_composites.py](../tests/test_prune_composites.py)。 |
 | [截图存储格式与清晰度评测](development/image-storage-eval.md) | JPEG/WebP/AVIF 与拼图缩放在真实截图上的体积、Vision OCR 行召回、系统可解码与肉眼对比；脚本为[eval_image_storage.py](../scripts/eval_image_storage.py)，只读正式截图，结果写入 tmp。 |
 | [真实截图E2E与日志回放报告](../reports/memory-ocr-e2e-20261104/test-report.md) | 单张实际MSS截图→真实Vision→JPEG/metadata保存，允许/敏感2/2、回放5/5及相关回归42/42；后续拼图和KMH沿对应记录核对。 |
 | [实录夹具README](../tests/fixtures/memory_ocr_native/README.md) | 实际截图与OCR返回怎样供mock消费、预期与实录结果的区分、录制和回放方法。 |

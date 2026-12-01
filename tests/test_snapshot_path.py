@@ -217,6 +217,8 @@ class SnapshotPathTests(unittest.TestCase):
                 return '可见事实：测试图片。'
             def summarize(self, path):
                 return '可见事实：活动总结。'
+        self.values['analysis']['keepComposite'] = True  # 本例回读拼图引用，显式保留拼图
+        self.write()
         config = load_config(self.path)
         pipeline = activity.ActivityPipeline(self.home, interpreter=Model(), config=config)
         old = {'start':(AT-timedelta(seconds=2)).isoformat(),'end':(AT-timedelta(seconds=2)).isoformat(),

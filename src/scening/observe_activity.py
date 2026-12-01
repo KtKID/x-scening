@@ -20,7 +20,7 @@ from scening import permissions
 from scening import runtime_logging
 from scening.activity_memory import ActivityFrame, ActivityMemory, ObservationResult, SummaryActivity, observation_fields, observation_text, captured_app_names
 from scening.app_identity import frontmost_application
-from scening.analysis_batch import BatchFrame, compose_batch, frame_metadata
+from scening.analysis_batch import BatchFrame, compose_batch, frame_metadata, release_composite
 from scening.kmh_interpreter import KMHCallError, KMHInterpreter
 from scening.observer_config import load_config, resolve_config_path
 from scening.collector import SensingCollector
@@ -145,6 +145,7 @@ class ActivityPipeline:
         if self.anchor and not self.memory.tail_matches(self.anchor):
             self.anchor=self.baseline_mini=None
         first,last=batch[0].evidence,batch[-1].evidence
+        collage=None
         try:
             if not force and all(self._same_as_anchor(frame) for frame in batch):
                 with self.commit():
@@ -180,6 +181,19 @@ class ActivityPipeline:
             self.baseline_mini=None
             self.gaps.append({'start':first.capturedAt.isoformat(),'end':last.capturedAt.isoformat(),'reason':str(error)})
             raise
+        finally:
+            if collage is not None:
+                self._release_composite(collage)
+
+    def _release_composite(self,collage):
+        """分析结束后按analysis.keepComposite删除派生拼图；删除失败只写日志，不影响已提交记录。"""
+        try:
+            removed=release_composite(collage,self.config.analysis)
+        except OSError as error:
+            log_event({'stage':'analysis_batch','result':'release_failed','screenshot':str(collage.original),'message':str(error)})
+            return
+        if removed is not None:
+            log_event({'stage':'analysis_batch','result':'released','screenshot':str(removed)})
 
     def refresh_screenshot_index(self,day):
         """成功活动保存后刷新派生索引，刷新失败保留报告与分析成功基准。

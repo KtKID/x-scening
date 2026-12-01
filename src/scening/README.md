@@ -29,7 +29,7 @@ ScreenCaptureKit 多屏最新帧缓存 ── 键鼠事件首尾（内存JPEG）
 
 采集、理解、记录分别承担抓到画面、解释画面、保存证据三个职责。采集线程持续更新屏幕缓存，主线程顺序处理候选与模型调用，让慢分析期间仍能收集后续画面；队列上限控制积压，过载和中断进入日志。依据：[模块职责](../../AGENTS.md#模块职责)。
 
-单张原图在内存中通过隐私OCR后保存，实时默认凑满三张，再逐张做文件OCR；允许帧需要理解时保存时间标签拼图，随后调用模型并提交活动。正式原图与已提交拼图在模型失败后保留，可用于回看证据；保留策略增加磁盘占用。依据：[P0 C8/C9](../../docs/spec/screen-observer-p0/spec.md#关键约束用户已确认)、[三帧局部设计](../../docs/spec/screen-observer-p0/tasks/task-three-frame-analysis.md)。
+单张原图在内存中通过隐私OCR后保存，实时默认凑满三张，再逐张做文件OCR；允许帧需要理解时保存时间标签拼图，随后调用模型并提交活动。正式原图在模型失败后保留，可用于回看证据。派生拼图按 `analysis.keepComposite` 处理：默认 false，每批分析结束（成功或失败）即删除，记录仍引用原拼图路径，详情页回退显示图1原图；需要时用 `scripts/prune_composites.py rebuild` 按原图重建，见[拼图不长期保留](../../docs/development/composite-retention.md)。依据：[P0 C8/C9](../../docs/spec/screen-observer-p0/spec.md#关键约束用户已确认)、[三帧局部设计](../../docs/spec/screen-observer-p0/tasks/task-three-frame-analysis.md)。
 
 活动报告记录正式分析结果，索引按报告的 frames 与现存原图重新计算；任务关联、采样依据和每日回顾分别保存，原观察保留自己的写入职责。代价是读取展示时需要复核多个文件的版本。依据：[截图索引](../../docs/spec/screenshot-analysis-status/spec.md)、[任务存储设计](../../docs/spec/task-linked-timeline-mvp/tech-design.md#task-storage)。
 
@@ -53,7 +53,7 @@ ScreenCaptureKit 多屏最新帧缓存 ── 键鼠事件首尾（内存JPEG）
 
 旧主屏单帧、离线 PNG 归档缩图入口及 `--max-width` 已移除。正式采集统一由上述采集入口提供；历史图片与记录继续保留。清理范围、测试退役和验证见 [旧采集清理 task](../../docs/spec/screen-observer-p0/tasks/task-remove-legacy-capture.md)。
 
-运行中分析开关通过同home的`observer.sock`本地通道生效，保持Python PID与采集持续。关闭后保留原始JPEG及已提交拼图，取消任务结果按代次结束；重新开启从新候选凑三帧，总结周期从新分析段计时。控制预算在`observer.yaml`的`control`块维护，旧配置省略时从项目YAML读取默认值。实现及验收见[运行时控制修复](../../reports/fix/fix-report-20261028-analysis-control.md)。
+运行中分析开关通过同home的`observer.sock`本地通道生效，保持Python PID与采集持续。关闭后保留原始JPEG；已提交拼图按 `analysis.keepComposite` 处理，取消任务结果按代次结束；重新开启从新候选凑三帧，总结周期从新分析段计时。控制预算在`observer.yaml`的`control`块维护，旧配置省略时从项目YAML读取默认值。实现及验收见[运行时控制修复](../../reports/fix/fix-report-20261028-analysis-control.md)。
 
 ### 配置与数据
 
@@ -96,7 +96,7 @@ ScreenCaptureKit 多屏最新帧缓存 ── 键鼠事件首尾（内存JPEG）
 | 实时事件缓存 | 进程内存中的压缩JPEG | before/after与定时候选先完成内存选图和隐私检查，通过后保存正式图；动作缓存沿`maxStoredActions`限制并释放引用。 |
 | 兼容工具临时图片 | `data/snapshot-v1/.events-*/` | 显式文件工具入口独占目录；旧版本残留保持原位，实时路径使用内存快照。 |
 | 按日分析索引 | `screenshotDir/YYYY-MM-DD/index.json` | 由当日报告 frames 与正式原图重建；同目录 `.index.lock` 协调并发，完整临时文件后替换。 |
-| 分析拼图 | `home/analysis/YYYY-MM-DD/YYYY-MM-DD_HH-MM-SS_batch.jpg` | 默认三帧拼图，新活动 screenshot/mini 同指此图；已提交拼图保留。 |
+| 分析拼图 | `home/analysis/YYYY-MM-DD/YYYY-MM-DD_HH-MM-SS_batch.jpg` | 默认三帧拼图，新活动 screenshot/mini 同指此图。`analysis.keepComposite: false`（默认）时分析结束即删除，引用保留；true 时长期保留。 |
 | 旧版原图与缩图 | `home/screenshot/` | 历史路径，旧入口已退役；2026-10-30 16:18 复查时该目录已不存在。 |
 | 原始活动报告 | `home/records/YYYY-MM-DD.json` | 每日 JSON 列表，新分析追加；同日无变化只改末条 end；frames 保存原图引用。 |
 | 采样连续性依据 | `home/activity-evidence/YYYY-MM-DD.json` | 活动成功后补存样本、运行身份与中断；由采集进程写入。 |
@@ -478,6 +478,7 @@ sequenceDiagram
 | --- | --- |
 | [`frame_metadata`](analysis_batch.py#L24) | 接收 BatchFrame 列表，返回逐帧编号、时间、屏幕、应用和相邻采集间隔；首帧间隔为空。 |
 | [`compose_batch`](analysis_batch.py#L42) | 接收完整批次、home 和分析配置，验证数量、同日及顺序后发布拼图，返回 PreparedImage；输入原图保持原值，失败释放图像对象。 |
+| [`release_composite`](analysis_batch.py) | 一批分析结束后按 `keepComposite` 删除该批拼图；实时管线与补分析都在 finally 中调用，删除失败只写 `release_failed` 日志。 |
 
 ### [kmh_interpreter.py](kmh_interpreter.py)
 

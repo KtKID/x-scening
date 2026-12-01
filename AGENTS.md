@@ -50,7 +50,7 @@ x-scening — macOS 原生的被动式屏幕感知系统，通过低成本视觉
 7. 实现与验证依据真实需求和适用开发规范推进；新增参数、契约与范围决策同步维护对应文档。
 8. 验证结论标明证据类型，分别记录规划、静态检查、测试和真实运行结果。
 9. P0 行为与关键约束以 Spec 为依据，引用稳定的 feat、场景和 C 编号；D、P 编号条目经用户确认后定稿。需求确认后进入同目录技术设计，技术设计确认后再拆开发任务。
-10. 每日分析记录使用 JSON 列表，新分析 append，无变化只改末条 end；跨日重新分析并写入新一天文件。新记录 screenshot/mini 同指派生拼图，frames保留三张原始JPEG及采集元信息，旧记录继续可读。文件写入失败或无法读取时保留原文件并写 logs。字段与提交机制见 [每日记录设计](docs/spec/screen-observer-p0/tech-design.md#records)。
+10. 每日分析记录使用 JSON 列表，新分析 append，无变化只改末条 end；跨日重新分析并写入新一天文件。新记录 screenshot/mini 同指派生拼图，frames保留三张原始JPEG及采集元信息，旧记录继续可读。派生拼图默认在每批分析结束后删除（`analysis.keepComposite: false`，用户2026-12-01授权），引用保留，桌面详情回退显示图1原图；历史拼图用`scripts/prune_composites.py`先统计再确认删除，见[拼图不长期保留](docs/development/composite-retention.md)。文件写入失败或无法读取时保留原文件并写 logs。字段与提交机制见 [每日记录设计](docs/spec/screen-observer-p0/tech-design.md#records)。
 
 11. 活动入口采用多屏缓存与交互选屏；状态、异常、空状态写项目 logs。终端与 zellij 即时打印秒级时间、正式候选路径、屏幕、分析/合并/总结进度。候选队列有界；睡眠、采集故障、布局变化和过载的中断代次随候选传递，防止跨缺口延长活动。桌面壳按feat11只读展示数据并控制现有采集，停止先通知生产线程结束并取消在途模型任务，当前短文件提交收尾；Python继续独占正式记录写入。
 12. 图片分析使用基于 DeepSeek Harness 插件打包的内置 Agent 运行时，默认 minimax-cn / MiniMax-M3 / high，凭据由客户端设置维护；headless每次独立调用，解释器自动提供本轮输入与独占结果位置。任务携带已保存三帧拼图及逐帧时间、应用、屏幕、间隔；内置 KMH 从 inputFile 读取拼图并随首个请求发送，模型通过 submit_observation 提交结构化结果。旧运行时继续用 read_image，周期总结通过 read 读取 JSON。半小时总结按窗口内每次分析的start/end/app/analysis生成文字时间表，通过read汇总；新总结仅保存这四项时间表，图片证据归原活动记录与截图目录。工具结果保存在活动observation，兼容三段正文保存在analysis；外部Zod为结果协议权威，受控生成Python及桌面契约。配置、凭据与真实验证见 [KMH 配置说明](src/scening/README.md#kmh-configuration)和[专用profile接入task](docs/spec/screen-observer-p0/tasks/task-scening-profile.md)。
