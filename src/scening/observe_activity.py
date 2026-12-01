@@ -275,7 +275,8 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
     关闭后旧代次结果结束，原图保留；新段先补当天积压，再消费实时新图并重新计总结周期。
     采集发布推进日期后，前日队列先按原规则处理满批，再交接到新日队列。
     config_path 指向可修改的配置文件，运行中只在图片提交边界采用其中的截图目录。
-    返回0为正常完成（含用户取消），失败记日志并返回1；全部退出路径清理控制socket。
+    用户停止并正常收尾返回0，运行中的失败次数保留在日志。异常中止或限轮运行有失败时返回1。
+    全部退出路径清理控制socket。
     """
     runtime_logging.initialize_logging()
     settings=(config or load_config()).with_overrides(home=home,sampleIntervalSeconds=interval,captureCount=count,modelTimeoutSeconds=model_timeout)
@@ -327,6 +328,7 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                 monotonic_start=time.monotonic()
                 log_event({'stage':'activity_observer','result':'started','home':str(home),'scope':'多屏缓存、交互选屏、原分辨率JPEG候选','intervalSeconds':interval,'summaryIntervalSeconds':settings.summaryIntervalSeconds,'profile':settings.kmhProfile,'effectiveConfig':settings.model_dump(mode='json')})
                 attempts=failures=0
+                capture_aborted=False
                 last_generation=None
                 segment_epoch=None
                 published_day=initial_day
@@ -372,6 +374,7 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                             candidate=source.next_candidate(timeout=min(1/settings.scening.captureFps,settings.control.pollSeconds))
                         except Exception as error:
                             failures+=1
+                            capture_aborted=True
                             log_event({'stage':'scening','result':'failed','message':str(error)})
                             break
                         image_settings=source.config if config_path is not None else settings
@@ -467,7 +470,7 @@ def run_activity(home=None, interval=None, count=None, summary_on_exit=False,
                             log_event({'stage':'summary','result':'failed','message':str(error),'trigger':'manual_exit'})
                 log_event({'stage':'activity_observer','result':'stopped','attempts':attempts,'failures':failures})
                 control.finish()
-                return 1 if failures else 0
+                return int(capture_aborted or (failures > 0 and not stop.is_set()))
     finally:
         for number,handler in previous.items():
             signal.signal(number,handler)

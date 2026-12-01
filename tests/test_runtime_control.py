@@ -26,10 +26,10 @@ from test_scening import Backend
 class RuntimeControlTests(unittest.TestCase):
     """每例独占tmp，验证关闭时真实任务回收以及持续采集和重新分析。"""
 
-    def exercise(self, resume):
+    def exercise(self, resume, *, recover_first=False):
         """启动真实主循环；模型首调用忽略TERM，控制线程关闭后可按需重新开启。
 
-        resume为True验证同进程重开及截图连续性；False验证分析中停止的总时限。
+        resume验证同进程重开；recover_first验证历史分析失败后的正常停止。
         所有控制请求使用正式Pydantic契约，driver异常会通知主循环停止并传播断言。
         """
         root = Path(__file__).resolve().parents[1]
@@ -37,8 +37,10 @@ class RuntimeControlTests(unittest.TestCase):
             home = Path(folder)
             base = load_config()
             config = base.with_overrides(home=home, screenshotDir=home/'pictures', sampleIntervalSeconds=.001,
-                                         summaryIntervalSeconds=1800 if resume else .01,
+                                         summaryIntervalSeconds=1800 if resume or recover_first else .01,
                                          scening={**base.scening.model_dump(), 'captureFps':50., 'observationIntervalSeconds':.02})
+            if recover_first:
+                config = config.with_overrides(analysis={**config.analysis.model_dump(), 'retryIntervalSeconds':.02})
             backend = Backend()
             calls, summaries, errors, durations = [], [], [], {}
             models = []
@@ -52,7 +54,9 @@ class RuntimeControlTests(unittest.TestCase):
                     """首任务为真实顽固进程；重开后的任务返回有效观察正文。"""
                     calls.append(frames)
                     models.append(self)
-                    if len(calls)==1:
+                    if recover_first and len(calls)==1:
+                        code="raise SystemExit(1)"
+                    elif len(calls)==1:
                         code="import os,pathlib,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);pathlib.Path("+repr(str(worker))+").write_text(str(os.getpid()));time.sleep(30);print('late-result')"
                     else:
                         code="print('重新开启后的可见活动')"
@@ -91,7 +95,10 @@ class RuntimeControlTests(unittest.TestCase):
             def driver():
                 """控制真实主循环，失败时通过既有SIGTERM入口收尾。"""
                 try:
-                    wait_for(worker.exists)
+                    if recover_first:
+                        wait_for(lambda: bool(list((home/'records').glob('*.json'))))
+                    else:
+                        wait_for(worker.exists)
                     if resume:
                         reply=command('disable-analysis')
                         self.assertFalse(reply.analysisEnabled)
@@ -112,7 +119,7 @@ class RuntimeControlTests(unittest.TestCase):
                  patch.object(activity.permissions,'screen_capture_allowed',return_value=True), \
                  patch.object(runtime_logging,'LOG_PATH',home/'events.log'), redirect_stdout(output):
                 control_thread.start()
-                self.assertEqual(activity.run_activity(config=config),0)
+                exit_code=activity.run_activity(config=config)
                 control_thread.join(2)
             self.assertFalse(control_thread.is_alive())
             if errors:
@@ -121,10 +128,17 @@ class RuntimeControlTests(unittest.TestCase):
             self.assertFalse((home/'observer.sock').exists())
             self.assertTrue(list((home/'pictures').glob('????-??-??/*.jpg')))
             self.assertTrue(all(model._process is None for model in models))
-            pid=int(worker.read_text())
-            with self.assertRaises(ProcessLookupError):
-                os.kill(pid,0)
-            if resume:
+            if not recover_first:
+                pid=int(worker.read_text())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid,0)
+            if recover_first:
+                entries=[json.loads(line) for line in (home/'events.log').read_text().splitlines()]
+                queue_results=[entry['result'] for entry in entries if entry['stage']=='analysis_queue']
+                self.assertEqual(queue_results[:3],['started','failed','analyzed'])
+                stopped=next(entry for entry in entries if entry['stage']=='activity_observer' and entry['result']=='stopped')
+                self.assertEqual(stopped['failures'],1)
+            elif resume:
                 rows=json.loads(next((home/'records').glob('*.json')).read_text())
                 self.assertEqual(rows[0]['analysis'],'重新开启后的可见活动')
                 self.assertEqual(len(calls[1]),3)
@@ -132,6 +146,7 @@ class RuntimeControlTests(unittest.TestCase):
             else:
                 self.assertEqual(summaries,[])
                 self.assertEqual(list((home/'records').glob('*.json')),[])
+            self.assertEqual(exit_code,0)
             print('CONTROL_METRICS '+json.dumps(durations))
 
     def test_disable_keeps_capture_and_reenable_catches_up_oldest(self):
@@ -141,6 +156,10 @@ class RuntimeControlTests(unittest.TestCase):
     def test_stop_cancels_model_and_skips_due_summary_within_one_second(self):
         """分析中停止1秒内实际收口，旧结果取消，停止后零次新总结。"""
         self.exercise(False)
+
+    def test_stop_after_successful_model_retry_exits_normally(self):
+        """历史 KMH 调用失败仍计入日志，重试后从正式停止入口成功退出。"""
+        self.exercise(False, recover_first=True)
 
     def test_failed_cancel_can_retry_without_losing_task_owner(self):
         """首次回收报错后重复关闭仍调用原任务所有者，第二次成功才确认。"""
