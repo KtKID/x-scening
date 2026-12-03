@@ -11,15 +11,29 @@ import {
   ProviderIdSchema,
   SaveProviderSchema,
 } from '../shared/models';
-import type { ModelSelection, ModelSettings } from '../shared/models';
+import type {
+  CatalogModel,
+  ModelSelection,
+  ModelSettings,
+} from '../shared/models';
 import type { SettingsService } from './settings';
 import { resolveConfiguredPath } from './config-paths';
+import {
+  listMiniMaxModels,
+  miniMaxFlash,
+  miniMaxOfficialBase,
+  miniMaxProvider,
+  verifyMiniMaxImageModel,
+} from './minimax-models';
 
 const ProfileSchema = z
   .object({
     apiKeyEnv: z.string().optional(),
     baseURL: z.string().optional(),
     api: z.string().optional(),
+    modelOverrides: z
+      .record(z.string(), z.record(z.string(), z.unknown()))
+      .optional(),
     models: z
       .array(
         z
@@ -27,6 +41,12 @@ const ProfileSchema = z
             id: z.string(),
             name: z.string().optional(),
             input: z.array(z.string()).optional(),
+            reasoningEfforts: z
+              .union([
+                z.literal(false),
+                z.record(z.string(), z.string().nullable()),
+              ])
+              .optional(),
           })
           .passthrough(),
       )
@@ -65,6 +85,37 @@ type LocalPreset = (typeof LOCAL_PROVIDERS)[number] & {
   profile: ProviderProfile;
 };
 type ProfileModel = NonNullable<ProviderProfile['models']>[number];
+
+function configuredCatalog(
+  models: ProfileModel[],
+  base: CatalogModel[],
+): CatalogModel[] {
+  return models.map((model) => {
+    const installed = base.find((entry) => entry.id === model.id);
+    return {
+      id: model.id,
+      name: model.name ?? installed?.name ?? model.id,
+      image: model.input?.includes('image') ?? installed?.image ?? false,
+      efforts:
+        model.reasoningEfforts === undefined
+          ? (installed?.efforts ?? [])
+          : Object.keys(model.reasoningEfforts || {}),
+    };
+  });
+}
+
+// DSH 的显式 models 会替换目录，第一次添加时把原模型和覆盖项也带入。
+function addMiniMaxModel(
+  profile: ProviderProfile,
+  base: CatalogModel[],
+  model: ProfileModel,
+): void {
+  const existing = profile.models?.length
+    ? profile.models
+    : base.map(({ id }) => ({ ...profile.modelOverrides?.[id], id }));
+  profile.models = [...existing, model];
+  delete profile.modelOverrides;
+}
 
 function localModels(preset: LocalPreset, profile: ProviderProfile) {
   const models = profile.models ?? [];
@@ -124,6 +175,7 @@ async function atomicPrivate(file: string, content: string): Promise<void> {
 /** KMH模型配置的唯一桌面写入口；目录来自内置资源，密钥始终留在主进程。 */
 export class ModelSettingsService {
   private pending: Promise<void> = Promise.resolve();
+  private miniMaxCandidates?: { home: string; models: CatalogModel[] };
   constructor(
     private readonly settings: SettingsService,
     private readonly runtime: string,
@@ -218,12 +270,22 @@ export class ModelSettingsService {
   async read(dataHome?: string): Promise<ModelSettings> {
     const context = await this.context(dataHome);
     const { catalog, providers, selected, env } = context;
+    const miniMax = providers[miniMaxProvider];
+    const effectiveCatalog = catalog.catalog.map((entry) =>
+      entry.id === miniMaxProvider && miniMax?.models?.length
+        ? { ...entry, models: configuredCatalog(miniMax.models, entry.models) }
+        : entry,
+    );
+    const candidates =
+      this.miniMaxCandidates?.home === context.home
+        ? this.miniMaxCandidates.models
+        : [];
     return ModelSettingsSchema.parse({
-      catalog: catalog.catalog,
+      catalog: effectiveCatalog,
       protocols: catalog.protocols,
       selected,
       saved: Object.entries(providers).flatMap(([provider, profile]) => {
-        const installed = catalog.catalog.find(
+        const installed = effectiveCatalog.find(
           (entry) => entry.id === provider,
         );
         const reference = profile.apiKeyEnv;
@@ -248,14 +310,16 @@ export class ModelSettingsService {
             credential,
             baseURL: profile.baseURL ?? installed?.baseURL ?? '',
             api: profile.api ?? '',
-            models:
-              installed?.models ??
-              (profile.models ?? []).map((model) => ({
-                id: model.id,
-                name: model.name ?? model.id,
-                image: model.input?.includes('image') ?? false,
-                efforts: [],
-              })),
+            models: [
+              ...(installed?.models ??
+                configuredCatalog(profile.models ?? [], [])),
+              ...(provider === miniMaxProvider && credential !== 'missing'
+                ? candidates.filter(
+                    (candidate) =>
+                      !installed?.models.some(({ id }) => id === candidate.id),
+                  )
+                : []),
+            ],
           },
         ];
       }),
@@ -308,6 +372,62 @@ export class ModelSettingsService {
     return this.read();
   }
 
+  private miniMaxRoute(
+    context: Awaited<ReturnType<ModelSettingsService['context']>>,
+  ) {
+    const profile = context.providers[miniMaxProvider];
+    const installed = context.catalog.catalog.find(
+      (entry) => entry.id === miniMaxProvider,
+    );
+    if (!profile || !installed)
+      throw new Error('请先登记 MiniMax 中国区供应商。');
+    const base = (profile.baseURL ?? installed.baseURL).replace(/\/+$/, '');
+    if (
+      ![miniMaxOfficialBase, 'https://api.minimaxi.com/anthropic'].includes(
+        base,
+      ) ||
+      (profile.api && profile.api !== 'anthropic-messages')
+    )
+      throw new Error('刷新模型需要使用 MiniMax 中国区官方 Anthropic 地址。');
+    const names = profile.apiKeyEnv ? [profile.apiKeyEnv] : installed.env;
+    const key = names
+      .map((name) => context.env[name]?.trim() || process.env[name]?.trim())
+      .find(Boolean);
+    if (!key) throw new Error('请先保存 MiniMax 中国区凭据。');
+    return { profile, installed, base, key };
+  }
+
+  refreshMiniMaxModels(): Promise<ModelSettings> {
+    return this.serialize(async () => {
+      const context = await this.context();
+      const { profile, installed, base, key } = this.miniMaxRoute(context);
+      const { config } = await this.settings.read();
+      const models = await listMiniMaxModels(
+        base,
+        key,
+        AbortSignal.timeout(Math.ceil(config.modelTimeoutSeconds * 1000)),
+      );
+      const configured = profile.models?.length
+        ? configuredCatalog(profile.models, installed.models)
+        : installed.models;
+      const existing = new Set(configured.map(({ id }) => id));
+      const addFlash =
+        models.has(miniMaxFlash.id) && !existing.has(miniMaxFlash.id);
+      if (addFlash) {
+        addMiniMaxModel(profile, installed.models, miniMaxFlash);
+        existing.add(miniMaxFlash.id);
+      }
+      const candidates = [...models].flatMap(([id, name]) =>
+        existing.has(id)
+          ? []
+          : [{ id, name, image: false, efforts: [], needsProbe: true }],
+      );
+      if (addFlash) await this.commit(context);
+      this.miniMaxCandidates = { home: context.home, models: candidates };
+      return this.read();
+    });
+  }
+
   save(raw: unknown): Promise<ModelSettings> {
     return this.serialize(async () => {
       const request = SaveProviderSchema.parse(raw);
@@ -319,9 +439,13 @@ export class ModelSettingsService {
         throw new Error('请选择KMH目录中的供应商。');
       if (request.kind === 'custom' && installed)
         throw new Error('此名称属于KMH供应商，请使用第三方模型表单。');
-      const model = installed?.models.find(
-        (entry) => entry.id === request.model,
-      );
+      const previous = context.providers[request.provider] ?? {};
+      const installedModels = installed?.models ?? [];
+      const models =
+        request.provider === miniMaxProvider && previous.models?.length
+          ? configuredCatalog(previous.models, installedModels)
+          : installedModels;
+      const model = models.find((entry) => entry.id === request.model);
       if (request.kind === 'catalog' && (!model || !model.image))
         throw new Error('请选择目录中支持图片的模型。');
       if (
@@ -335,7 +459,6 @@ export class ModelSettingsService {
       )
         throw new Error('请填写API地址并选择KMH支持的协议。');
       const preset = context.localPresets.get(request.provider);
-      const previous = context.providers[request.provider] ?? {};
       const profile = { ...preset?.profile, ...previous };
       if (request.baseURL) profile.baseURL = request.baseURL;
       else if (preset?.profile.baseURL)
@@ -438,9 +561,12 @@ export class ModelSettingsService {
         (entry) => entry.provider === selected.provider,
       );
       const model = provider?.models.find(
-        (entry) => entry.id === selected.model && entry.image,
+        (entry) => entry.id === selected.model,
       );
-      if (!model || provider?.credential === 'missing')
+      if (
+        (!model?.image && !model?.needsProbe) ||
+        provider?.credential === 'missing'
+      )
         throw new Error('请先保存供应商密钥并选择支持图片的模型。');
       if (
         selected.reasoningEffort &&
@@ -448,6 +574,21 @@ export class ModelSettingsService {
       )
         throw new Error('请选择模型提供的思考等级。');
       const context = await this.context();
+      if (model.needsProbe) {
+        const { profile, installed, base, key } = this.miniMaxRoute(context);
+        const { config } = await this.settings.read();
+        await verifyMiniMaxImageModel(
+          base,
+          model.id,
+          key,
+          AbortSignal.timeout(Math.ceil(config.modelTimeoutSeconds * 1000)),
+        );
+        addMiniMaxModel(profile, installed.models, {
+          id: model.id,
+          name: model.name,
+          input: ['text', 'image'],
+        });
+      }
       context.selected = selected;
       return this.commit(context);
     });
@@ -461,6 +602,11 @@ export class ModelSettingsService {
       if (context.selected?.provider === provider) context.selected = null;
       // 先移除运行路由，再清除本设置页创建的专用凭据；现有共享凭据由用户管理。
       const snapshot = await this.commit(context);
+      if (
+        provider === miniMaxProvider &&
+        this.miniMaxCandidates?.home === context.home
+      )
+        delete this.miniMaxCandidates;
       const reference = `SCENING_KEY_${createHash('sha256').update(provider).digest('hex').slice(0, 16).toUpperCase()}`;
       const lines = context.envContent
         .split(/\r?\n/)

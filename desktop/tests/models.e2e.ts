@@ -415,6 +415,79 @@ try {
     );
     observations.push('Ollama 可选，Qwen3-VL 可免密钥保存，文本模型禁选。');
   }
+  await section
+    .getByLabel('提供商', { exact: true })
+    .selectOption('minimax-cn');
+  await section
+    .getByLabel('供应商模型', { exact: true })
+    .selectOption('MiniMax-M3');
+  await section
+    .getByLabel('API 密钥', { exact: true })
+    .fill('fixture-minimax-key');
+  await section
+    .getByRole('button', { name: '保存供应商', exact: true })
+    .click();
+  await section
+    .getByRole('button', { name: '编辑供应商 minimax-cn' })
+    .waitFor();
+  const activeBeforeRefresh = await analysis
+    .locator('.model-analysis-current')
+    .innerText();
+  // 保留真实窗口、IPC 和文件保存，仅替换 MiniMax 官方网络边界。
+  await app.evaluate(() => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (
+        ![
+          'https://api.minimax.cn/anthropic/v1/models',
+          'https://api.minimaxi.com/anthropic/v1/models',
+        ].includes(url)
+      )
+        return original(input, init);
+      if (new Headers(init?.headers).get('x-api-key') !== 'fixture-minimax-key')
+        return Promise.resolve(new Response(null, { status: 401 }));
+      return Promise.resolve(
+        Response.json({
+          data: [{ id: 'MiniMax-M3' }, { id: 'MiniMax-M3.1-Flash' }],
+          has_more: false,
+        }),
+      );
+    };
+  });
+  await section.getByRole('button', { name: '刷新模型', exact: true }).click();
+  await section
+    .getByRole('status')
+    .filter({ hasText: 'MiniMax 模型列表已刷新。' })
+    .waitFor();
+  assert.equal(
+    await analysis.locator('.model-analysis-current').innerText(),
+    activeBeforeRefresh,
+  );
+  await supplier.click();
+  await choices
+    .getByRole('button', { name: 'minimax-cn', exact: true })
+    .click();
+  await analysisModel.click();
+  await models
+    .getByRole('button', { name: 'MiniMax-M3', exact: true })
+    .waitFor();
+  await models
+    .getByRole('button', { name: 'MiniMax-M3.1-Flash', exact: true })
+    .waitFor();
+  await section.screenshot({
+    path: path.join(pictures, 'minimax-flash-model-list.png'),
+  });
+  await models
+    .getByRole('button', { name: 'MiniMax-M3.1-Flash', exact: true })
+    .click();
+  await apply.click();
+  await analysis
+    .getByText('当前使用 minimax-cn / MiniMax-M3.1-Flash', { exact: true })
+    .waitFor();
+  observations.push(
+    'MiniMax 刷新复用原凭据，保留原模型与当前选择，应用后显示 Flash。',
+  );
   assert.deepEqual(errors, []);
   if (process.env.OBSERVER_TEST_COVERAGE === '1') {
     const coverage = await page.coverage.stopJSCoverage();

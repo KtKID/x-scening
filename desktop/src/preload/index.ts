@@ -42,6 +42,10 @@ import {
 const bridge: ObserverBridge = {
   readModelSettings: async () =>
     ModelSettingsSchema.parse(await ipcRenderer.invoke('observer:models')),
+  refreshMiniMaxModels: async () =>
+    ModelSettingsSchema.parse(
+      await ipcRenderer.invoke('observer:models-refresh-minimax'),
+    ),
   saveModelProvider: async (request) =>
     ModelSettingsSchema.parse(
       await ipcRenderer.invoke(

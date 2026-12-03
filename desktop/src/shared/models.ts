@@ -5,6 +5,7 @@ export const CatalogModelSchema = z.object({
   name: z.string(),
   image: z.boolean(),
   efforts: z.array(z.string()),
+  needsProbe: z.boolean().optional(),
 });
 export const CatalogProviderSchema = z.object({
   id: z.string().min(1),

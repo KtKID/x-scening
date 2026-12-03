@@ -1,6 +1,14 @@
 import { useEffect, useId, useState } from 'react';
 import type { SelectHTMLAttributes } from 'react';
-import { Check, ChevronDown, Eye, EyeOff, Pencil, Trash2 } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  Pencil,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import type { ObserverBridge } from '../../shared/protocol';
 import type {
   ModelSelection,
@@ -184,6 +192,7 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
       </section>
     );
   const { value } = state;
+  const refreshMiniMaxModels = bridge.refreshMiniMaxModels;
   const providerLabel = (id: string) =>
     value.catalog.find((entry) => entry.id === id)?.label ?? id;
   const provider = value.catalog.find((entry) => entry.id === draft.provider);
@@ -208,7 +217,7 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
   const canApply =
     !busy &&
     analysisDraft &&
-    analysisModel?.image &&
+    (analysisModel?.image || analysisModel?.needsProbe) &&
     analysisProvider?.credential !== 'missing';
   const updateAnalysis = (selection: ModelSelection): void => {
     setAnalysisDraft(selection);
@@ -266,17 +275,18 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
               name: providerLabel(entry.provider),
               ...(entry.credential === 'missing'
                 ? { unavailable: '待填写密钥' }
-                : entry.models.some((item) => item.image)
+                : entry.models.some((item) => item.image || item.needsProbe)
                   ? {}
                   : { unavailable: '无图片模型' }),
             }))}
             disabled={busy}
             onSelect={(name) => {
               if (name === analysisProvider?.provider) return;
-              const models =
-                value.saved
-                  .find((entry) => entry.provider === name)
-                  ?.models.filter((item) => item.image) ?? [];
+              const models = value.saved.flatMap((entry) =>
+                entry.provider === name
+                  ? entry.models.filter((item) => item.image || item.needsProbe)
+                  : [],
+              );
               updateAnalysis({
                 provider: name,
                 model: models.length === 1 ? (models[0]?.id ?? '') : '',
@@ -289,8 +299,8 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
             value={analysisModel?.id}
             options={(analysisProvider?.models ?? []).map((item) => ({
               id: item.id,
-              name: item.name,
-              ...(!item.image && { unavailable: '仅文字' }),
+              name: item.needsProbe ? `${item.name} · 待验证` : item.name,
+              ...(!item.image && !item.needsProbe && { unavailable: '仅文字' }),
             }))}
             disabled={busy || analysisProvider?.credential === 'missing'}
             onSelect={(id) => {
@@ -355,6 +365,23 @@ export function ModelSettingsEditor({ bridge }: { bridge: ObserverBridge }) {
               )}
             </div>
             <div className="model-card-actions">
+              {refreshMiniMaxModels &&
+                entry.provider === 'minimax-cn' &&
+                entry.credential !== 'missing' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      perform(
+                        refreshMiniMaxModels,
+                        'MiniMax 模型列表已刷新。',
+                      ).catch(console.error);
+                    }}
+                  >
+                    <RefreshCw size={13} />
+                    刷新模型
+                  </button>
+                )}
               <button
                 disabled={busy}
                 aria-label={`编辑供应商 ${entry.provider}`}

@@ -207,6 +207,7 @@ export const BackgroundsReplySchema = z.strictObject({
 export type BackgroundsReply = z.infer<typeof BackgroundsReplySchema>;
 export type ObserverBridge = {
   readModelSettings: () => Promise<ModelSettings>;
+  refreshMiniMaxModels?: () => Promise<ModelSettings>;
   saveModelProvider: (request: SaveProvider) => Promise<ModelSettings>;
   selectModel: (request: ModelSelection) => Promise<ModelSettings>;
   removeModelProvider: (provider: string) => Promise<ModelSettings>;

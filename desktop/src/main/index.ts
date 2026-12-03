@@ -412,6 +412,12 @@ app
       checkSender(event);
       return ModelSettingsSchema.parse(await modelSettings.read());
     });
+    ipcMain.handle('observer:models-refresh-minimax', async (event) => {
+      checkSender(event);
+      return ModelSettingsSchema.parse(
+        await modelSettings.refreshMiniMaxModels(),
+      );
+    });
     ipcMain.handle('observer:models-save', async (event, raw: unknown) => {
       checkSender(event);
       return ModelSettingsSchema.parse(
