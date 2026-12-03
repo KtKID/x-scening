@@ -17,6 +17,7 @@ export class DailyReviewScheduler {
   private checking = false;
   private recheck = false;
   private sent = new Set<string>();
+  private readonly sentFailures = new Set<string>();
   constructor(
     private readonly service: DailyPort,
     private readonly events: Events,
@@ -56,9 +57,26 @@ export class DailyReviewScheduler {
       !['running', 'waiting_retry', 'failed'].includes(view.phase)
     )
       return;
-    const key = `${view.homeId}:${today}:${view.report?.generationId ?? view.report?.sourceHash ?? 'pending'}`;
-    if (this.sent.has(key)) return;
-    this.sent.add(key);
+    if (view.phase === 'failed') {
+      // 输入和中断诊断每次读取都会生成新时间，按实际错误去重。
+      const error = view.lastError;
+      const key = JSON.stringify([
+        view.homeId,
+        view.day,
+        view.attemptId,
+        view.finishedAt,
+        error?.source === 'model' ? error.occurredAt : null,
+        error?.source,
+        error?.message,
+        error?.details,
+      ]);
+      if (this.sentFailures.has(key)) return;
+      this.sentFailures.add(key);
+    } else {
+      const key = `${view.homeId}:${today}:${view.report?.generationId ?? view.report?.sourceHash ?? 'pending'}`;
+      if (this.sent.has(key)) return;
+      this.sent.add(key);
+    }
     this.events.open(view);
   }
   async check(): Promise<void> {

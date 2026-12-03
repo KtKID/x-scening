@@ -181,3 +181,83 @@ await test('读取期间失焦保留展示机会，回到前台后重新请求',
   await scheduler.foreground();
   assert.deepEqual(opened, ['2026-11-03']);
 });
+
+await test('同一次终态失败只自动提示一次，新失败和成功仍可提示', async () => {
+  const base = {
+    day: '2026-11-03',
+    homeId: 'h',
+    revision: 'v',
+    dueAt: '2026-11-04T03:00:00+08:00',
+    maxAutoAttempts: 3,
+    canSummarize: true,
+  };
+  let view = DailyReviewViewSchema.parse({
+    ...base,
+    phase: 'failed',
+    attemptId: 'first',
+  });
+  const opened: string[] = [];
+  const scheduler = new DailyReviewScheduler(
+    {
+      inspect: () => Promise.resolve(view),
+      candidates: () => Promise.reject(new Error('本例只检查展示')),
+      generate: () => Promise.reject(new Error('展示失败只读状态')),
+    },
+    {
+      changed: () => {},
+      open: (value) => opened.push(value.attemptId ?? value.phase),
+      problem: (error) => {
+        throw error;
+      },
+    },
+    () => true,
+    () => new Date('2026-11-04T08:00:00+08:00'),
+  );
+  await scheduler.foreground();
+  // 关闭档案后反复切换窗口，旧失败不能随着焦点重新弹出。
+  for (let i = 0; i < 2; i++) {
+    scheduler.resetPresentation();
+    await scheduler.foreground();
+  }
+  assert.deepEqual(opened, ['first']);
+
+  view = { ...view, attemptId: 'second' };
+  await scheduler.foreground();
+  assert.deepEqual(opened, ['first', 'second']);
+
+  // 读取失败的时间由每次检查生成，错误内容相同时仍是一次提醒。
+  view = DailyReviewViewSchema.parse({
+    ...base,
+    phase: 'failed',
+    lastError: {
+      source: 'input',
+      occurredAt: '2026-11-04T08:00:00+08:00',
+      message: '输入文件读取失败',
+      details: '输入文件读取失败',
+    },
+  });
+  await scheduler.foreground();
+  assert.ok(view.lastError);
+  view = {
+    ...view,
+    lastError: { ...view.lastError, occurredAt: '2026-11-04T08:00:01+08:00' },
+  };
+  scheduler.resetPresentation();
+  await scheduler.foreground();
+  assert.deepEqual(opened, ['first', 'second', 'failed']);
+
+  view = DailyReviewViewSchema.parse({
+    ...base,
+    phase: 'succeeded',
+    canSummarize: false,
+    report: {
+      day: base.day,
+      generatedAt: '2026-11-04T08:01:00+08:00',
+      sourceCount: 1,
+      sourceHash: 'a'.repeat(64),
+      response: '重新生成成功',
+    },
+  });
+  await scheduler.foreground();
+  assert.deepEqual(opened, ['first', 'second', 'failed', 'succeeded']);
+});
